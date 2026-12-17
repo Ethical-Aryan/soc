@@ -25,7 +25,11 @@ services:
       - key: ENABLE_API_DOCS
         value: "false"
       - key: ALLOW_SELF_REGISTRATION
-        value: "false"
+        value: "false" # Set to "true" only if open analyst self-signup is desired
+      - key: BOOTSTRAP_ADMIN_EMAIL
+        sync: false # Required on first deploy when ALLOW_SELF_REGISTRATION is "false"
+      - key: BOOTSTRAP_ADMIN_PASSWORD
+        sync: false # Min 12 chars with upper, lower, digit, and symbol in production
       - key: LOG_LEVEL
         value: INFO
       - key: DATABASE_URL
@@ -55,9 +59,11 @@ services:
       - key: TRUSTED_PROXY_CIDRS
         value: 10.0.0.0/8,100.64.0.0/10,172.16.0.0/12,127.0.0.1,::1
       - key: AI_PROVIDER
-        value: none
+        value: none # Set to "gemini" or "openai_compatible" when supplying AI_API_KEY
       - key: AI_API_KEY
         sync: false
+      - key: AI_MODEL
+        sync: false # e.g. openai/gpt-oss-120b (Groq) or gemini-2.0-flash (Gemini)
       - key: SENTRY_DSN
         sync: false
     disk:
