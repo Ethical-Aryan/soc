@@ -287,7 +287,9 @@ type AnyStatus =
   | 'denied'
   | 'error'
   | 'active'
-  | 'disabled';
+  | 'disabled'
+  | 'under_investigation'
+  | 'benign';
 
 const STATUS_STYLE: Record<string, string> = {
   completed: 'bg-vg-emerald-bg text-vg-emerald-bright border-vg-emerald-border',

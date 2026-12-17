@@ -1,13 +1,9 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   Bot,
-  CheckCircle2,
-  Lock,
   Send,
   ShieldAlert,
-  ShieldCheck,
 } from 'lucide-react';
 import {
   ApiRequestError,
@@ -49,22 +45,21 @@ const CONF_STYLE: Record<BackendAssistantResponse['confidence_assessment'], stri
 };
 
 export function AssistantPage() {
-  const navigate = useNavigate();
-  const sessionMode = useVaultStore((s) => s.sessionMode);
   const apiToken = useVaultStore((s) => s.apiToken);
-  const isLive = sessionMode === 'live' && Boolean(apiToken);
+  const refreshTick = useVaultStore((s) => s.refreshTick);
 
   const [providerStatus, setProviderStatus] = useState<BackendAssistantStatus | null>(null);
   const [incidents, setIncidents] = useState<BackendIncidentBrief[]>([]);
   const [selectedIncidentId, setSelectedIncidentId] = useState<string>('');
   const [question, setQuestion] = useState('');
+  const [loadingMeta, setLoadingMeta] = useState(false);
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState<string | null>(null);
   const [messages, setMessages] = useState<BackendAssistantResponse[]>([]);
   const [activeCitation, setActiveCitation] = useState<BackendAssistantCitation | null>(null);
 
   useEffect(() => {
-    if (!isLive || !apiToken) {
+    if (!apiToken) {
       setProviderStatus(null);
       setIncidents([]);
       setSelectedIncidentId('');
@@ -72,12 +67,16 @@ export function AssistantPage() {
       return;
     }
     let cancelled = false;
+    setLoadingMeta(true);
+    setAskError(null);
     Promise.all([fetchAssistantStatus(apiToken), listBackendIncidents(apiToken)])
       .then(([status, incList]) => {
         if (cancelled) return;
         setProviderStatus(status);
         setIncidents(incList.items);
-        if (incList.items.length > 0) setSelectedIncidentId(incList.items[0].id);
+        setSelectedIncidentId((prev) =>
+          prev && incList.items.some((i) => i.id === prev) ? prev : incList.items[0]?.id ?? '',
+        );
       })
       .catch((err) => {
         if (cancelled) return;
@@ -86,11 +85,14 @@ export function AssistantPage() {
             ? `[HTTP ${err.status || 'ERR'}] ${err.message}`
             : 'Unable to load assistant metadata.',
         );
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingMeta(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [isLive, apiToken]);
+  }, [apiToken, refreshTick]);
 
   const handleAsk = async (queryText?: string) => {
     const q = (queryText ?? question).trim();
@@ -118,48 +120,44 @@ export function AssistantPage() {
 
   return (
     <div className="space-y-5">
-      <PageHeader
-        eyebrow="Read-Only RAG"
-        title="AI Investigation Assistant"
-        description="Ask evidence-grounded questions about incidents. Every citation links directly to verified log records."
-      />
+      <PageHeader title="AI Investigation Assistant" />
 
-      {!isLive ? (
-        <Panel title="Live Backend Required" subtitle="Read-only RAG retrieval queries persisted forensic records">
-          <EmptyState
-            icon={<Bot className="w-8 h-8" strokeWidth={1.5} />}
-            title="Sign in with Live API"
-            description="The AI Investigation Assistant never fabricates answers from mock preview data. Authenticate once to query real evidence."
-            actionLabel="Go to Sign In"
-            onAction={() => navigate('/login')}
-          />
-        </Panel>
-      ) : (
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-        {/* Left Context, Safety & Prompts Rail */}
         <div className="xl:col-span-4 space-y-4">
-          <Panel title="Investigation Scope" subtitle="Bind RAG retrieval to one incident or global events">
-            <div className="space-y-2.5">
-              <Select
-                value={selectedIncidentId}
-                onChange={(e) => setSelectedIncidentId(e.target.value)}
-                disabled={!apiToken}
-                className="w-full font-mono text-[11px]"
-              >
-                <option value="">All Persisted Events (Global)</option>
-                {incidents.map((inc) => (
-                  <option key={inc.id} value={inc.id}>
-                    {inc.incident_code} — {inc.title.slice(0, 28)}
-                  </option>
-                ))}
-              </Select>
-              <div className="text-[10px] font-mono text-vg-text-dim">
-                Only retrieved PostgreSQL rows are supplied to the reasoning layer.
-              </div>
-            </div>
+          <Panel
+            title="Scope"
+            actions={
+              providerStatus && (
+                <span
+                  className={cn(
+                    'text-[10px] font-mono uppercase',
+                    providerStatus.ai_provider_available ? 'text-vg-emerald' : 'text-vg-amber',
+                  )}
+                >
+                  {providerStatus.ai_provider_available ? providerStatus.ai_provider : 'Offline RAG'}
+                </span>
+              )
+            }
+          >
+            <Select
+              value={selectedIncidentId}
+              onChange={(e) => setSelectedIncidentId(e.target.value)}
+              disabled={!apiToken || loadingMeta}
+              className="w-full font-mono text-[11px]"
+              aria-label="Investigation scope"
+            >
+              <option value="">
+                {loadingMeta ? 'Loading incidents…' : 'All Persisted Events'}
+              </option>
+              {incidents.map((inc) => (
+                <option key={inc.id} value={inc.id}>
+                  {inc.incident_code} — {inc.title.slice(0, 28)}
+                </option>
+              ))}
+            </Select>
           </Panel>
 
-          <Panel title="Suggested Forensic Prompts" subtitle="Click to run immediately">
+          <Panel title="Suggested Prompts">
             <div className="space-y-1.5">
               {QUICK_QUESTIONS.map((q) => (
                 <button
@@ -174,40 +172,12 @@ export function AssistantPage() {
               ))}
             </div>
           </Panel>
-
-          <Panel title="AI Safety Guardrails" subtitle="Enforced server-side on every query">
-            <ul className="space-y-2 text-[11px] font-mono text-vg-text-secondary">
-              <li className="flex items-center gap-2">
-                <Lock className="w-3.5 h-3.5 text-vg-emerald shrink-0" />
-                Read-only (no command execution / verdict edits)
-              </li>
-              <li className="flex items-center gap-2">
-                <ShieldCheck className="w-3.5 h-3.5 text-vg-emerald shrink-0" />
-                Untrusted log framing &amp; prompt-injection detection
-              </li>
-              <li className="flex items-center gap-2">
-                <CheckCircle2 className="w-3.5 h-3.5 text-vg-emerald shrink-0" />
-                Citation verification strips hallucinated event IDs
-              </li>
-              {providerStatus && (
-                <li className="pt-2 border-t border-vg-border text-[10px] text-vg-text-muted">
-                  Provider: <span className="text-vg-text">{providerStatus.ai_provider}</span> ·{' '}
-                  {providerStatus.ai_provider_available ? (
-                    <span className="text-vg-emerald">LLM ACTIVE</span>
-                  ) : (
-                    <span className="text-vg-amber">FALLBACK RAG ACTIVE</span>
-                  )}
-                </li>
-              )}
-            </ul>
-          </Panel>
         </div>
 
         {/* Main Evidence-Linked Conversation Panel */}
         <Panel
           className="xl:col-span-8 min-h-[600px]"
-          title="Evidence-Grounded Dialogue"
-          subtitle="Structured responses verified against retrieved PostgreSQL evidence"
+          title="Dialogue"
           noPadding
         >
           <div className="flex flex-col h-[600px]">
@@ -217,11 +187,7 @@ export function AssistantPage() {
                   <EmptyState
                     icon={<Bot className="w-8 h-8" strokeWidth={1.5} />}
                     title="Ask about an incident or alert"
-                    description={
-                      apiToken
-                        ? 'Select a suggested prompt or ask a specific question. Citations link straight to raw log excerpts.'
-                        : 'Sign in above to query your PostgreSQL evidence securely.'
-                    }
+                    description="Select a suggested prompt or ask a specific question. Citations link straight to raw log excerpts."
                   />
                 </div>
               ) : (
@@ -388,7 +354,6 @@ export function AssistantPage() {
           </div>
         </Panel>
       </div>
-      )}
 
       {/* Verified Citation Raw Log Drawer */}
       <DetailDrawer

@@ -81,10 +81,11 @@ def get_logs(
     log_status: LogFileStatus | None = Query(default=None, alias="status"),
     search: str | None = Query(default=None, max_length=128),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> PaginatedResponse[LogFileRead]:
     items, total = list_log_files(
         db,
+        workspace_id=current_user.workspace_id,
         page=page,
         page_size=page_size,
         source_type=source_type.value if source_type else None,
@@ -108,9 +109,11 @@ def get_logs(
 def get_log_detail(
     log_file_id: UUID,
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> LogFileRead:
-    return LogFileRead.model_validate(get_log_file_by_id(db, log_file_id))
+    return LogFileRead.model_validate(
+        get_log_file_by_id(db, log_file_id, workspace_id=current_user.workspace_id)
+    )
 
 
 @router.get(
@@ -123,10 +126,14 @@ def get_log_errors(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> PaginatedResponse[IngestionErrorRead]:
     items, total = list_ingestion_errors(
-        db, log_file_id=log_file_id, page=page, page_size=page_size
+        db,
+        log_file_id=log_file_id,
+        workspace_id=current_user.workspace_id,
+        page=page,
+        page_size=page_size,
     )
     return PaginatedResponse(
         items=[IngestionErrorRead.model_validate(e) for e in items],

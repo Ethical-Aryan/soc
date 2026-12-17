@@ -100,16 +100,20 @@ def _flush_event_batch(
     batch: list[StandardizedEvent],
     *,
     log_file_id,
+    workspace_id: str,
     seen_hashes_in_file: set[str],
 ) -> tuple[int, int, datetime | None, datetime | None]:
-    """Deduplicate against existing DB hashes and flush valid events in one batch."""
+    """Deduplicate against existing workspace DB hashes and flush valid events in one batch."""
     if not batch:
         return 0, 0, None, None
 
     candidate_hashes = [ev.event_hash for ev in batch]
     existing_hashes = set(
         db.scalars(
-            select(SecurityEvent.event_hash).where(SecurityEvent.event_hash.in_(candidate_hashes))
+            select(SecurityEvent.event_hash).where(
+                SecurityEvent.workspace_id == workspace_id,
+                SecurityEvent.event_hash.in_(candidate_hashes),
+            )
         ).all()
     )
 
@@ -131,6 +135,7 @@ def _flush_event_batch(
             max_ts = ev.timestamp
         to_insert.append(
             SecurityEvent(
+                workspace_id=workspace_id,
                 event_id=ev.event_id,
                 log_file_id=log_file_id,
                 line_number=ev.line_number,
@@ -210,7 +215,12 @@ async def ingest_log_file(
         max_bytes=settings.max_upload_size_bytes,
     )
 
-    duplicate = db.scalar(select(LogFile).where(LogFile.sha256_hash == sha256_hash))
+    duplicate = db.scalar(
+        select(LogFile).where(
+            LogFile.workspace_id == actor.workspace_id,
+            LogFile.sha256_hash == sha256_hash,
+        )
+    )
     if duplicate is not None:
         final_path.unlink(missing_ok=True)
         write_audit_log(
@@ -219,6 +229,7 @@ async def ingest_log_file(
             resource_type="log_file",
             resource_id=str(duplicate.id),
             actor_id=actor.id,
+            workspace_id=actor.workspace_id,
             outcome=AuditOutcome.DENIED,
             request_id=request_id,
             method="POST",
@@ -234,6 +245,7 @@ async def ingest_log_file(
         )
 
     log_file = LogFile(
+        workspace_id=actor.workspace_id,
         uploaded_by_id=actor.id,
         original_filename=safe_name,
         storage_key=storage_key,
@@ -252,6 +264,7 @@ async def ingest_log_file(
         db,
         action=EvidenceAction.UPLOADED,
         integrity_hash=sha256_hash,
+        workspace_id=actor.workspace_id,
         log_file_id=log_file.id,
         actor_id=actor.id,
         ip_address=ip_address,
@@ -265,6 +278,7 @@ async def ingest_log_file(
         db,
         action=EvidenceAction.VALIDATED,
         integrity_hash=sha256_hash,
+        workspace_id=actor.workspace_id,
         log_file_id=log_file.id,
         actor_id=actor.id,
         ip_address=ip_address,
@@ -321,6 +335,7 @@ async def ingest_log_file(
                 db,
                 event_batch,
                 log_file_id=log_file.id,
+                workspace_id=actor.workspace_id,
                 seen_hashes_in_file=seen_hashes_in_file,
             )
             valid_records += v_cnt
@@ -336,6 +351,7 @@ async def ingest_log_file(
             db,
             event_batch,
             log_file_id=log_file.id,
+            workspace_id=actor.workspace_id,
             seen_hashes_in_file=seen_hashes_in_file,
         )
         valid_records += v_cnt
@@ -390,6 +406,7 @@ async def ingest_log_file(
         db,
         action=EvidenceAction.PARSED,
         integrity_hash=sha256_hash,
+        workspace_id=actor.workspace_id,
         log_file_id=log_file.id,
         actor_id=actor.id,
         ip_address=ip_address,
@@ -408,6 +425,7 @@ async def ingest_log_file(
         resource_type="log_file",
         resource_id=str(log_file.id),
         actor_id=actor.id,
+        workspace_id=actor.workspace_id,
         outcome=audit_outcome,
         request_id=request_id,
         method="POST",

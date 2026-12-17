@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import Settings
@@ -13,6 +13,7 @@ from app.core.exceptions import AuthorizationError, NotFoundError
 from app.engine.reporting.pdf_generator import HASH_LIMITATION_NOTICE, render_forensic_pdf
 from app.models.entities import (
     Detection,
+    DetectionEvent,
     Incident,
     IncidentEvent,
     InvestigationReport,
@@ -20,7 +21,7 @@ from app.models.entities import (
     SecurityEvent,
     User,
 )
-from app.models.enums import EvidenceAction, ReportFormat, ReportStatus
+from app.models.enums import EvidenceAction, ReportStatus
 from app.schemas.api_schemas import CreateReportRequest
 from app.services.audit_service import write_audit_log, write_evidence_record
 
@@ -47,7 +48,7 @@ def _collect_report_data(
             .options(
                 joinedload(Incident.incident_events).joinedload(IncidentEvent.event),
             )
-            .where(Incident.id == payload.incident_id)
+            .where(Incident.id == payload.incident_id, Incident.workspace_id == actor.workspace_id)
         )
         if incident is None:
             raise NotFoundError(f"Incident '{payload.incident_id}' not found.")
@@ -81,23 +82,51 @@ def _collect_report_data(
             )
     else:
         events = list(
-            db.scalars(select(SecurityEvent).order_by(desc(SecurityEvent.event_timestamp)).limit(50)).all()
+            db.scalars(
+                select(SecurityEvent)
+                .where(SecurityEvent.workspace_id == actor.workspace_id)
+                .order_by(desc(SecurityEvent.event_timestamp))
+                .limit(50)
+            ).all()
         )
         for ev in events:
             log_file_ids.add(ev.log_file_id)
             ev_refs.append(f"{ev.source_file}:line {ev.line_number} ({ev.event_id})")
         limitations.append("Report is not scoped to a single correlated incident.")
 
-    event_ids_set = {e.event_id for e in events}
-    all_dets = list(
-        db.scalars(
-            select(Detection).options(joinedload(Detection.decisions)).order_by(desc(Detection.risk_score))
-        ).unique().all()
-    )
+    event_uuids = [e.id for e in events]
+    if payload.incident_id is not None:
+        if event_uuids:
+            det_id_subq = (
+                select(DetectionEvent.detection_id)
+                .where(DetectionEvent.security_event_id.in_(event_uuids))
+                .distinct()
+            )
+            all_dets = list(
+                db.scalars(
+                    select(Detection)
+                    .options(joinedload(Detection.decisions))
+                    .where(
+                        Detection.workspace_id == actor.workspace_id,
+                        Detection.id.in_(det_id_subq),
+                    )
+                    .order_by(desc(Detection.risk_score))
+                ).unique().all()
+            )
+        else:
+            all_dets = []
+    else:
+        all_dets = list(
+            db.scalars(
+                select(Detection)
+                .options(joinedload(Detection.decisions))
+                .where(Detection.workspace_id == actor.workspace_id)
+                .order_by(desc(Detection.risk_score))
+                .limit(50)
+            ).unique().all()
+        )
     matched_dets: list[dict] = []
     for det in all_dets:
-        if payload.incident_id is not None and not (set(det.evidence_event_ids or []) & event_ids_set):
-            continue
         matched_dets.append(
             {
                 "detection_id": det.detection_id,
@@ -188,9 +217,8 @@ def generate_forensic_report(
     request_id: str,
     ip_address: str | None = None,
 ) -> InvestigationReport:
-    """Create a real SHA-256 hashed PDF report artifact and store metadata in DB."""
-    count = int(db.scalar(select(func.count(InvestigationReport.id))) or 0)
-    report_code = f"RPT-VG-{datetime.now(UTC).year}-{count + 1:04d}"
+    """Create a real SHA-256 hashed PDF report artifact and store metadata transaction-safely."""
+    report_code = f"RPT-VG-{datetime.now(UTC).year}-{uuid4().hex[:6].upper()}"
     report_data, incident = _collect_report_data(
         db, payload=payload, actor=actor, report_code=report_code
     )
@@ -203,16 +231,15 @@ def generate_forensic_report(
     reports_dir = Path(settings.reports_storage_dir)
     reports_dir.mkdir(parents=True, exist_ok=True)
     storage_key = f"{uuid4()}.pdf"
-    (reports_dir / storage_key).write_bytes(pdf_bytes)
+    target_file = reports_dir / storage_key
 
     report = InvestigationReport(
+        workspace_id=actor.workspace_id,
         report_code=report_code,
         incident_id=incident.id if incident else None,
         generated_by_id=actor.id,
         title=payload.title.strip(),
-        report_format=ReportFormat.JSON.value
-        if payload.report_format == ReportFormat.JSON
-        else payload.report_format.value,
+        report_format=payload.report_format.value,
         executive_summary=report_data["executive_summary"],
         content_snapshot=report_data,
         storage_key=storage_key,
@@ -225,6 +252,7 @@ def generate_forensic_report(
         db,
         action=EvidenceAction.REPORT_GENERATED,
         integrity_hash=pdf_sha256,
+        workspace_id=actor.workspace_id,
         incident_id=incident.id if incident else None,
         actor_id=actor.id,
         ip_address=ip_address,
@@ -241,19 +269,32 @@ def generate_forensic_report(
         resource_type="investigation_report",
         resource_id=report_code,
         actor_id=actor.id,
+        workspace_id=actor.workspace_id,
         request_id=request_id,
         method="POST",
         path="/api/reports/generate",
         status_code=201,
         ip_address=ip_address,
     )
-    db.commit()
+    target_file.write_bytes(pdf_bytes)
+    try:
+        db.commit()
+    except Exception:
+        target_file.unlink(missing_ok=True)
+        raise
     db.refresh(report)
     return report
 
 
-def get_report_or_404(db: Session, report_id: UUID) -> InvestigationReport:
-    report = db.get(InvestigationReport, report_id)
+def get_report_or_404(
+    db: Session, report_id: UUID, *, workspace_id: str = "default"
+) -> InvestigationReport:
+    report = db.scalar(
+        select(InvestigationReport).where(
+            InvestigationReport.id == report_id,
+            InvestigationReport.workspace_id == workspace_id,
+        )
+    )
     if report is None:
         raise NotFoundError(f"Report '{report_id}' not found.")
     return report
@@ -269,14 +310,16 @@ def read_report_pdf_bytes(
     ip_address: str | None = None,
 ) -> tuple[InvestigationReport, bytes]:
     """Safely load report PDF strictly inside REPORTS_STORAGE_DIR and audit access."""
-    report = get_report_or_404(db, report_id)
+    report = get_report_or_404(db, report_id, workspace_id=actor.workspace_id)
     if not report.storage_key:
         raise NotFoundError("No PDF artifact is stored for this report.")
 
     base_dir = Path(settings.reports_storage_dir).resolve()
     target_path = (base_dir / Path(report.storage_key).name).resolve()
-    if base_dir not in target_path.parents or not target_path.is_file():
+    if base_dir not in target_path.parents:
         raise AuthorizationError("Report file path failed security containment check.")
+    if not target_path.is_file():
+        raise NotFoundError("Report PDF file is missing from storage.")
 
     pdf_bytes = target_path.read_bytes()
     actual_hash = hashlib.sha256(pdf_bytes).hexdigest()
@@ -285,6 +328,7 @@ def read_report_pdf_bytes(
         db,
         action=EvidenceAction.DOWNLOADED,
         integrity_hash=actual_hash,
+        workspace_id=actor.workspace_id,
         incident_id=report.incident_id,
         actor_id=actor.id,
         ip_address=ip_address,
@@ -299,6 +343,7 @@ def read_report_pdf_bytes(
         resource_type="investigation_report",
         resource_id=report.report_code,
         actor_id=actor.id,
+        workspace_id=actor.workspace_id,
         request_id=request_id,
         method="GET",
         path=f"/api/reports/{report_id}/download",
@@ -317,7 +362,7 @@ def finalize_forensic_report(
     request_id: str,
     ip_address: str | None = None,
 ) -> InvestigationReport:
-    report = get_report_or_404(db, report_id)
+    report = get_report_or_404(db, report_id, workspace_id=actor.workspace_id)
     report.status = ReportStatus.FINALIZED.value
     report.finalized_at = datetime.now(UTC)
     write_audit_log(
@@ -326,6 +371,7 @@ def finalize_forensic_report(
         resource_type="investigation_report",
         resource_id=report.report_code,
         actor_id=actor.id,
+        workspace_id=actor.workspace_id,
         request_id=request_id,
         method="POST",
         path=f"/api/reports/{report_id}/finalize",

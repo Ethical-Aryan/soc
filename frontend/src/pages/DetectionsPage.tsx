@@ -1,6 +1,19 @@
-import { useMemo, useState } from 'react';
-import { Check, EyeOff, ShieldAlert, SlidersHorizontal } from 'lucide-react';
-import { DetailDrawer, EmptyState } from '@/components/feedback/Feedback';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Activity, BrainCircuit, Check, EyeOff, ShieldAlert } from 'lucide-react';
+import {
+  fetchMlModelInfo,
+  getBackendDetectionDetail,
+  listBackendDetections,
+  listBackendRules,
+  runBackendDetections,
+  runBackendMlAnomalies,
+  triageBackendDetection,
+  type BackendDetectionDetail,
+  type BackendDetectionRule,
+  type BackendDetectionSummary,
+  type BackendMlModelInfo,
+} from '@/api/client';
+import { DetailDrawer, EmptyState, TableSkeleton } from '@/components/feedback/Feedback';
 import {
   Button,
   Input,
@@ -14,155 +27,327 @@ import {
   Textarea,
 } from '@/components/ui/Primitives';
 import { useVaultStore } from '@/services/useVaultStore';
-import type { Finding, KillChainPhase, Severity, TriageStatus } from '@/types/forensics';
+import type { Severity } from '@/types/forensics';
 import { cn } from '@/utils/cn';
-import { formatUtcTimestamp } from '@/utils/format';
+
+interface MlFeatureContribution {
+  feature: string;
+  value: number;
+  z_score: number;
+  baseline_mean: number;
+}
+
+function asNumber(v: string | number | null | undefined): number {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v === 'string') {
+    const parsed = Number.parseFloat(v);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
 
 export function DetectionsPage() {
-  const activeCaseId = useVaultStore((s) => s.activeCaseId);
+  const apiToken = useVaultStore((s) => s.apiToken);
   const globalSearch = useVaultStore((s) => s.globalSearch);
-  const findings = useVaultStore((s) => s.findings);
-  const events = useVaultStore((s) => s.events);
-  const rules = useVaultStore((s) => s.rules);
-  const currentUser = useVaultStore((s) => s.currentUser);
-  const triageFinding = useVaultStore((s) => s.triageFinding);
-  const toggleRule = useVaultStore((s) => s.toggleRule);
+  const refreshTick = useVaultStore((s) => s.refreshTick);
   const pushToast = useVaultStore((s) => s.pushToast);
 
-  const [tab, setTab] = useState<'findings' | 'rules'>('findings');
+  const [tab, setTab] = useState<'findings' | 'ml' | 'rules'>('findings');
   const [severityFilter, setSeverityFilter] = useState<Severity | 'all'>('all');
-  const [tacticFilter, setTacticFilter] = useState<KillChainPhase | 'all'>('all');
-  const [triageFilter, setTriageFilter] = useState<TriageStatus | 'all'>('all');
+  const [tacticFilter, setTacticFilter] = useState<string>('all');
+  const [triageFilter, setTriageFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
-  const [selectedFinding, setSelectedFinding] = useState<Finding | null>(null);
   const [triageNote, setTriageNote] = useState('');
 
-  const scopedFindings = useMemo(() => {
-    const q = (search || globalSearch).trim().toLowerCase();
-    return findings.filter((f) => {
-      if (activeCaseId !== 'all' && f.caseId !== activeCaseId) return false;
-      if (severityFilter !== 'all' && f.severity !== severityFilter) return false;
-      if (tacticFilter !== 'all' && f.mitreTactic !== tacticFilter) return false;
-      if (triageFilter !== 'all' && f.triageStatus !== triageFilter) return false;
-      if (!q) return true;
-      return (
-        f.title.toLowerCase().includes(q) ||
-        f.ruleCode.toLowerCase().includes(q) ||
-        f.mitreTechnique.toLowerCase().includes(q) ||
-        f.affectedEntities.hosts.some((h) => h.toLowerCase().includes(q)) ||
-        f.affectedEntities.srcIps.some((ip) => ip.toLowerCase().includes(q))
-      );
-    });
-  }, [findings, activeCaseId, severityFilter, tacticFilter, triageFilter, search, globalSearch]);
+  const [detections, setDetections] = useState<BackendDetectionSummary[]>([]);
+  const [rules, setRules] = useState<BackendDetectionRule[]>([]);
+  const [mlModelInfo, setMlModelInfo] = useState<BackendMlModelInfo | null>(null);
+  const [selectedDetail, setSelectedDetail] = useState<BackendDetectionDetail | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [runningScan, setRunningScan] = useState(false);
 
-  const tactics = useMemo(
-    () => Array.from(new Set(findings.map((f) => f.mitreTactic))),
-    [findings],
+  const loadData = useCallback(async () => {
+    if (!apiToken) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const [detRes, rulesRes, modelRes] = await Promise.all([
+        listBackendDetections(apiToken, { page_size: 100 }),
+        listBackendRules(apiToken),
+        fetchMlModelInfo(apiToken).catch(() => null),
+      ]);
+      setDetections(detRes.items);
+      setRules(rulesRes);
+      setMlModelInfo(modelRes);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to fetch detections.');
+    } finally {
+      setLoading(false);
+    }
+  }, [apiToken]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData, refreshTick]);
+
+  const deterministicList = useMemo(
+    () => detections.filter((d) => d.detection_source !== 'ml_isolation_forest'),
+    [detections],
+  );
+  const mlList = useMemo(
+    () => detections.filter((d) => d.detection_source === 'ml_isolation_forest'),
+    [detections],
   );
 
-  const handleTriage = (finding: Finding, status: TriageStatus) => {
-    if (currentUser.role === 'viewer') {
+  const scopedDetections = useMemo(() => {
+    const sourceList = tab === 'ml' ? mlList : deterministicList;
+    const q = (search || globalSearch).trim().toLowerCase();
+    return sourceList.filter((d) => {
+      if (severityFilter !== 'all' && d.severity !== severityFilter) return false;
+      if (tacticFilter !== 'all' && d.mitre_tactic !== tacticFilter) return false;
+      if (triageFilter !== 'all' && d.status !== triageFilter) return false;
+      if (!q) return true;
+      return (
+        d.title.toLowerCase().includes(q) ||
+        d.rule_code.toLowerCase().includes(q) ||
+        d.mitre_technique.toLowerCase().includes(q) ||
+        d.correlation_hostnames.some((h) => h.toLowerCase().includes(q)) ||
+        d.correlation_source_ips.some((ip) => ip.toLowerCase().includes(q))
+      );
+    });
+  }, [tab, mlList, deterministicList, severityFilter, tacticFilter, triageFilter, search, globalSearch]);
+
+  const tactics = useMemo(
+    () => Array.from(new Set(detections.map((d) => d.mitre_tactic))),
+    [detections],
+  );
+
+  const handleOpenDetection = async (summary: BackendDetectionSummary) => {
+    if (!apiToken) return;
+    setTriageNote(summary.analyst_note ?? '');
+    try {
+      const detail = await getBackendDetectionDetail(apiToken, summary.id);
+      setSelectedDetail(detail);
+    } catch (err) {
       pushToast({
         tone: 'amber',
-        title: 'RBAC restriction (simulated)',
-        detail: 'Viewer accounts cannot triage detections.',
+        title: 'Unable to load detection evidence',
+        detail: err instanceof Error ? err.message : 'Request failed.',
       });
-      return;
     }
-    triageFinding(finding.id, status, triageNote || finding.triageNote);
-    setSelectedFinding({
-      ...finding,
-      triageStatus: status,
-      triageNote: triageNote || finding.triageNote,
-      triagedBy: currentUser.fullName,
-    });
-    pushToast({
-      tone: 'emerald',
-      title: `${finding.ruleCode} marked ${status.replace('_', ' ')}`,
-    });
   };
 
-  const linkedEvents = useMemo(() => {
-    if (!selectedFinding) return [];
-    return events.filter((e) => selectedFinding.eventIds.includes(e.id));
-  }, [selectedFinding, events]);
+  const handleRunCombinedScan = async () => {
+    if (!apiToken) return;
+    setRunningScan(true);
+    try {
+      const detRes = await runBackendDetections(apiToken);
+      const mlRes = await runBackendMlAnomalies(apiToken);
+      pushToast({
+        tone: 'emerald',
+        title: 'Rules & ML scan complete',
+        detail: `Rules: ${detRes.new_detections} new · ML (${mlRes.model_version}): ${mlRes.new_anomalies} new.`,
+      });
+      await loadData();
+    } catch (err) {
+      pushToast({
+        tone: 'amber',
+        title: 'Detection & ML scan failed',
+        detail: err instanceof Error ? err.message : 'Check permissions and try again.',
+      });
+    } finally {
+      setRunningScan(false);
+    }
+  };
 
-  const openCount = findings.filter((f) => f.triageStatus === 'new').length;
-  const confirmedCount = findings.filter((f) => f.triageStatus === 'confirmed').length;
-  const activeRulesCount = rules.filter((r) => r.isEnabled).length;
+  const handleTriage = async (
+    det: BackendDetectionDetail,
+    status: BackendDetectionSummary['status'],
+  ) => {
+    if (!apiToken) return;
+    try {
+      const updated = await triageBackendDetection(apiToken, det.id, {
+        status,
+        rationale: triageNote.trim() || `Marked ${status} from analyst console`,
+      });
+      setSelectedDetail(updated);
+      setDetections((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      pushToast({
+        tone: 'emerald',
+        title: `${det.rule_code} marked ${status.replace('_', ' ')}`,
+      });
+    } catch (err) {
+      pushToast({
+        tone: 'amber',
+        title: 'Triage update denied',
+        detail: err instanceof Error ? err.message : 'Unable to update triage status.',
+      });
+    }
+  };
+
+  const openCount = detections.filter((d) => d.status === 'new').length;
+  const confirmedCount = detections.filter((d) => d.status === 'confirmed').length;
+  const meanConfidencePct = detections.length
+    ? Math.round(
+        (detections.reduce((s, d) => s + asNumber(d.confidence), 0) / detections.length) * 100,
+      )
+    : 0;
+
+  const mlContributions = useMemo((): MlFeatureContribution[] => {
+    const raw = selectedDetail?.risk_breakdown?.top_contributing_features;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (item): item is MlFeatureContribution => typeof item === 'object' && item !== null,
+    );
+  }, [selectedDetail]);
 
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Detections"
         title="Threat Detection"
-        description="Review suspicious detections mapped to MITRE ATT&CK tactics, inspect evidence, and manage rules."
         actions={
-          <div className="flex border border-vg-border rounded-[2px] bg-vg-surface">
-            <button
-              type="button"
-              onClick={() => setTab('findings')}
-              className={cn(
-                'px-3 py-1.5 text-[11px] font-mono uppercase cursor-pointer border-r border-vg-border',
-                tab === 'findings'
-                  ? 'bg-vg-emerald-bg text-vg-emerald-bright'
-                  : 'text-vg-text-secondary hover:text-vg-text',
-              )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={runningScan}
+              onClick={() => void handleRunCombinedScan()}
             >
-              Findings ({scopedFindings.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('rules')}
-              className={cn(
-                'px-3 py-1.5 text-[11px] font-mono uppercase cursor-pointer',
-                tab === 'rules'
-                  ? 'bg-vg-emerald-bg text-vg-emerald-bright'
-                  : 'text-vg-text-secondary hover:text-vg-text',
-              )}
-            >
-              Detection Rules ({rules.length})
-            </button>
+              <BrainCircuit className="w-3.5 h-3.5" />
+              {runningScan ? 'Running Rules & ML…' : 'Run Rules & ML Scan'}
+            </Button>
+            <div className="flex border border-vg-border rounded-[2px] bg-vg-surface">
+              <button
+                type="button"
+                onClick={() => setTab('findings')}
+                className={cn(
+                  'px-3 py-1.5 text-[11px] font-mono uppercase cursor-pointer border-r border-vg-border',
+                  tab === 'findings'
+                    ? 'bg-vg-emerald-bg text-vg-emerald-bright'
+                    : 'text-vg-text-secondary hover:text-vg-text',
+                )}
+              >
+                Findings ({deterministicList.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('ml')}
+                className={cn(
+                  'px-3 py-1.5 text-[11px] font-mono uppercase cursor-pointer border-r border-vg-border',
+                  tab === 'ml'
+                    ? 'bg-vg-emerald-bg text-vg-emerald-bright'
+                    : 'text-vg-text-secondary hover:text-vg-text',
+                )}
+              >
+                ML Anomalies ({mlList.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('rules')}
+                className={cn(
+                  'px-3 py-1.5 text-[11px] font-mono uppercase cursor-pointer',
+                  tab === 'rules'
+                    ? 'bg-vg-emerald-bg text-vg-emerald-bright'
+                    : 'text-vg-text-secondary hover:text-vg-text',
+                )}
+              >
+                Rules ({rules.length})
+              </button>
+            </div>
           </div>
         }
       />
 
+      {error && (
+        <div className="p-3 border border-vg-critical-border bg-vg-critical-bg text-[11px] font-mono text-vg-critical rounded-[2px]">
+          {error}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <MetricCard
-          label="Untriaged Findings"
+          label="Untriaged"
           value={openCount}
-          meta="Awaiting analyst confirmation"
           tone={openCount > 0 ? 'amber' : 'emerald'}
           icon={<ShieldAlert className="w-4 h-4" />}
         />
         <MetricCard
-          label="Confirmed Threats"
+          label="Confirmed"
           value={confirmedCount}
-          meta="Promoted into correlated incidents"
           tone="critical"
           icon={<Check className="w-4 h-4" />}
         />
         <MetricCard
-          label="Enabled Rules"
-          value={`${activeRulesCount}/${rules.length}`}
-          meta="MITRE ATT&CK declarative library"
+          label="ML Anomalies"
+          value={mlList.length}
+          meta={mlModelInfo ? mlModelInfo.model_version : undefined}
           tone="emerald"
-          icon={<SlidersHorizontal className="w-4 h-4" />}
+          icon={<BrainCircuit className="w-4 h-4" />}
         />
         <MetricCard
           label="Mean Confidence"
-          value={`${Math.round(
-            (findings.reduce((s, f) => s + f.confidenceScore, 0) / Math.max(1, findings.length)) * 100,
-          )}%`}
-          meta="Across mock detections"
+          value={`${meanConfidencePct}%`}
           tone="neutral"
+          icon={<Activity className="w-4 h-4" />}
         />
       </div>
 
-      {tab === 'findings' ? (
+      {tab === 'rules' ? (
+        <Panel title="Detection Rule Library" noPadding>
+          {loading && rules.length === 0 ? (
+            <div className="p-4">
+              <TableSkeleton rows={5} />
+            </div>
+          ) : rules.length === 0 ? (
+            <div className="p-4">
+              <EmptyState title="No rules loaded" description="Detection rules were not returned by the API." />
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-vg-border bg-vg-void/70 text-[10px] font-mono uppercase tracking-[0.08em] text-vg-text-muted">
+                    <th className="py-2 px-3">Rule ID</th>
+                    <th className="py-2 px-3">Name &amp; Logic</th>
+                    <th className="py-2 px-3">MITRE ATT&amp;CK</th>
+                    <th className="py-2 px-3">Severity</th>
+                    <th className="py-2 px-3 text-right">Hits</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-vg-border text-[12px]">
+                  {rules.map((rule) => {
+                    const hits = deterministicList.filter((d) => d.rule_code === rule.rule_id).length;
+                    return (
+                      <tr key={rule.rule_id} className="hover:bg-vg-elevated transition-colors">
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-vg-emerald whitespace-nowrap">
+                          {rule.rule_id}
+                        </td>
+                        <td className="py-2.5 px-3 min-w-[260px]">
+                          <div className="font-medium text-vg-text">{rule.name}</div>
+                          <div className="text-[11px] text-vg-text-muted mt-0.5">{rule.description}</div>
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <div className="font-mono text-[11px] text-vg-text">{rule.mitre_technique}</div>
+                          <div className="text-[10px] text-vg-text-muted">{rule.mitre_tactic}</div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <SeverityBadge severity={rule.default_severity} />
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono text-[11px] tabular-nums text-vg-text">
+                          {hits}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+      ) : (
         <Panel
-          title="Correlated Detection Findings"
-          subtitle="Click any detection to inspect raw evidence lines and update triage state"
+          title={tab === 'ml' ? 'ML Behavioral Anomalies' : 'Detection Findings'}
           noPadding
           actions={
             <div className="flex flex-wrap items-center gap-2">
@@ -186,7 +371,7 @@ export function DetectionsPage() {
               </Select>
               <Select
                 value={tacticFilter}
-                onChange={(e) => setTacticFilter(e.target.value as KillChainPhase | 'all')}
+                onChange={(e) => setTacticFilter(e.target.value)}
                 className="h-7 text-[11px]"
               >
                 <option value="all">All Tactics</option>
@@ -198,11 +383,12 @@ export function DetectionsPage() {
               </Select>
               <Select
                 value={triageFilter}
-                onChange={(e) => setTriageFilter(e.target.value as TriageStatus | 'all')}
+                onChange={(e) => setTriageFilter(e.target.value)}
                 className="h-7 text-[11px]"
               >
                 <option value="all">All Triage</option>
                 <option value="new">New</option>
+                <option value="under_investigation">Investigating</option>
                 <option value="confirmed">Confirmed</option>
                 <option value="false_positive">False Positive</option>
                 <option value="suppressed">Suppressed</option>
@@ -210,18 +396,17 @@ export function DetectionsPage() {
             </div>
           }
         >
-          {scopedFindings.length === 0 ? (
+          {loading && detections.length === 0 ? (
+            <div className="p-4">
+              <TableSkeleton rows={5} />
+            </div>
+          ) : scopedDetections.length === 0 ? (
             <div className="p-4">
               <EmptyState
-                title="No findings match current filters"
-                description="Broaden your severity, MITRE tactic, or triage filter."
-                actionLabel="Reset Filters"
-                onAction={() => {
-                  setSeverityFilter('all');
-                  setTacticFilter('all');
-                  setTriageFilter('all');
-                  setSearch('');
-                }}
+                title={tab === 'ml' ? 'No ML anomalies yet' : 'No detection findings yet'}
+                description="Ingest logs and run a rules and ML scan to inspect findings."
+                actionLabel="Run Rules & ML Scan"
+                onAction={() => void handleRunCombinedScan()}
               />
             </div>
           ) : (
@@ -229,196 +414,179 @@ export function DetectionsPage() {
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-vg-border bg-vg-void/70 text-[10px] font-mono uppercase tracking-[0.08em] text-vg-text-muted">
-                    <th className="py-2 px-3">Rule</th>
+                    <th className="py-2 px-3">Code</th>
                     <th className="py-2 px-3">Finding</th>
                     <th className="py-2 px-3">Severity</th>
-                    <th className="py-2 px-3">MITRE ATT&amp;CK</th>
+                    {tab === 'ml' ? (
+                      <th className="py-2 px-3">Anomaly Score</th>
+                    ) : (
+                      <th className="py-2 px-3">MITRE ATT&amp;CK</th>
+                    )}
                     <th className="py-2 px-3">Confidence</th>
+                    <th className="py-2 px-3">Risk</th>
                     <th className="py-2 px-3">Entities</th>
                     <th className="py-2 px-3">Triage</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-vg-border text-[12px]">
-                  {scopedFindings.map((f) => (
-                    <tr
-                      key={f.id}
-                      onClick={() => {
-                        setSelectedFinding(f);
-                        setTriageNote(f.triageNote ?? '');
-                      }}
-                      className="hover:bg-vg-elevated cursor-pointer transition-colors"
-                    >
-                      <td className="py-2.5 px-3 font-mono text-[11px] text-vg-emerald whitespace-nowrap">
-                        {f.ruleCode}
-                      </td>
-                      <td className="py-2.5 px-3 min-w-[240px]">
-                        <div className="font-medium text-vg-text">{f.title}</div>
-                        <div className="text-[11px] text-vg-text-muted truncate max-w-md">
-                          {f.description}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <SeverityBadge severity={f.severity} />
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <div className="font-mono text-[11px] text-vg-text">{f.mitreTechnique}</div>
-                        <div className="text-[10px] text-vg-text-muted">{f.mitreTactic}</div>
-                      </td>
-                      <td className="py-2.5 px-3 min-w-[110px]">
-                        <div className="flex items-center justify-between text-[10px] font-mono mb-1 tabular-nums">
-                          <span className="text-vg-text-secondary">
-                            {Math.round(f.confidenceScore * 100)}%
-                          </span>
-                        </div>
-                        <ProgressBar
-                          value={f.confidenceScore * 100}
-                          tone={
-                            f.confidenceScore >= 0.9
-                              ? 'critical'
-                              : f.confidenceScore >= 0.8
-                                ? 'amber'
-                                : 'emerald'
-                          }
-                        />
-                      </td>
-                      <td className="py-2.5 px-3 font-mono text-[11px] text-vg-text-secondary whitespace-nowrap">
-                        <div>{f.affectedEntities.hosts.join(', ') || '—'}</div>
-                        <div className="text-[10px] text-vg-text-dim">
-                          {f.affectedEntities.srcIps.slice(0, 2).join(', ')}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <StatusBadge status={f.triageStatus} />
-                      </td>
-                    </tr>
-                  ))}
+                  {scopedDetections.map((d) => {
+                    const confPct = Math.round(asNumber(d.confidence) * 100);
+                    const anomalyPct = Math.round(asNumber(d.anomaly_score) * 100);
+                    const riskScore = Math.round(asNumber(d.risk_score));
+                    return (
+                      <tr
+                        key={d.id}
+                        onClick={() => void handleOpenDetection(d)}
+                        className="hover:bg-vg-elevated cursor-pointer transition-colors"
+                      >
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-vg-emerald whitespace-nowrap">
+                          {d.rule_code}
+                        </td>
+                        <td className="py-2.5 px-3 min-w-[230px]">
+                          <div className="font-medium text-vg-text">{d.title}</div>
+                          <div className="text-[11px] text-vg-text-muted truncate max-w-md">
+                            {d.explanation}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <SeverityBadge severity={d.severity} />
+                        </td>
+                        {tab === 'ml' ? (
+                          <td className="py-2.5 px-3 min-w-[115px]">
+                            <div className="text-[10px] font-mono mb-1 tabular-nums text-vg-amber">
+                              {anomalyPct}%
+                            </div>
+                            <ProgressBar
+                              value={anomalyPct}
+                              tone={anomalyPct >= 80 ? 'critical' : 'amber'}
+                            />
+                          </td>
+                        ) : (
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <div className="font-mono text-[11px] text-vg-text">{d.mitre_technique}</div>
+                            <div className="text-[10px] text-vg-text-muted">{d.mitre_tactic}</div>
+                          </td>
+                        )}
+                        <td className="py-2.5 px-3 min-w-[105px]">
+                          <div className="text-[10px] font-mono mb-1 tabular-nums text-vg-text-secondary">
+                            {confPct}%
+                          </div>
+                          <ProgressBar
+                            value={confPct}
+                            tone={confPct >= 90 ? 'critical' : confPct >= 80 ? 'amber' : 'emerald'}
+                          />
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] tabular-nums text-vg-text">
+                          {riskScore}/100
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-vg-text-secondary whitespace-nowrap">
+                          <div>{d.correlation_hostnames.join(', ') || '—'}</div>
+                          <div className="text-[10px] text-vg-text-dim">
+                            {d.correlation_source_ips.slice(0, 2).join(', ')}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <StatusBadge status={d.status} />
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           )}
         </Panel>
-      ) : (
-        <Panel
-          title="Declarative Detection Rule Library"
-          subtitle="Toggle requires Admin role (RBAC simulated — denied actions log to Audit Trail)"
-          noPadding
-        >
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-vg-border bg-vg-void/70 text-[10px] font-mono uppercase tracking-[0.08em] text-vg-text-muted">
-                  <th className="py-2 px-3">Rule ID</th>
-                  <th className="py-2 px-3">Name &amp; Logic</th>
-                  <th className="py-2 px-3">Sources</th>
-                  <th className="py-2 px-3">MITRE</th>
-                  <th className="py-2 px-3">Severity</th>
-                  <th className="py-2 px-3">Threshold / Window</th>
-                  <th className="py-2 px-3 text-right">Mock Hits</th>
-                  <th className="py-2 px-3 text-right">State</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-vg-border text-[12px]">
-                {rules.map((rule) => (
-                  <tr key={rule.id} className="hover:bg-vg-elevated transition-colors">
-                    <td className="py-2.5 px-3 font-mono text-[11px] text-vg-emerald whitespace-nowrap">
-                      {rule.ruleCode}
-                      <div className="text-[10px] text-vg-text-dim">v{rule.version}</div>
-                    </td>
-                    <td className="py-2.5 px-3 min-w-[260px]">
-                      <div className="font-medium text-vg-text">{rule.name}</div>
-                      <div className="text-[11px] text-vg-text-muted mt-0.5">{rule.description}</div>
-                    </td>
-                    <td className="py-2.5 px-3 font-mono text-[10px] uppercase text-vg-text-secondary">
-                      {rule.sourceTypes.join(', ')}
-                    </td>
-                    <td className="py-2.5 px-3 whitespace-nowrap">
-                      <div className="font-mono text-[11px] text-vg-text">{rule.mitreTechnique}</div>
-                      <div className="text-[10px] text-vg-text-muted">{rule.mitreTactic}</div>
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <SeverityBadge severity={rule.defaultSeverity} />
-                    </td>
-                    <td className="py-2.5 px-3 font-mono text-[11px] text-vg-text-secondary whitespace-nowrap">
-                      <div>{rule.thresholdSummary}</div>
-                      <div className="text-[10px] text-vg-text-dim">window: {rule.windowSeconds}s</div>
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono text-[11px] tabular-nums text-vg-text">
-                      {rule.hitsCount}
-                    </td>
-                    <td className="py-2.5 px-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => toggleRule(rule.id)}
-                        className={cn(
-                          'px-2 py-1 text-[10px] font-mono uppercase border rounded-[2px] cursor-pointer transition-colors',
-                          rule.isEnabled
-                            ? 'bg-vg-emerald-bg text-vg-emerald-bright border-vg-emerald-border'
-                            : 'bg-vg-void text-vg-text-muted border-vg-border-strong',
-                        )}
-                      >
-                        {rule.isEnabled ? 'Enabled' : 'Disabled'}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Panel>
       )}
 
-      {/* Finding Evidence Drawer */}
       <DetailDrawer
-        open={selectedFinding !== null}
-        onClose={() => setSelectedFinding(null)}
-        eyebrow={`${selectedFinding?.ruleCode ?? ''} · ${selectedFinding?.mitreTechnique ?? ''}`}
-        title={selectedFinding?.title ?? ''}
-        subtitle={selectedFinding ? `${selectedFinding.mitreTactic} · Confidence ${Math.round(selectedFinding.confidenceScore * 100)}%` : undefined}
+        open={selectedDetail !== null}
+        onClose={() => setSelectedDetail(null)}
+        eyebrow={selectedDetail?.rule_code}
+        title={selectedDetail?.title ?? ''}
+        subtitle={
+          selectedDetail
+            ? `${selectedDetail.mitre_tactic} (${selectedDetail.mitre_technique})`
+            : undefined
+        }
       >
-        {selectedFinding && (
+        {selectedDetail && (
           <>
             <div className="flex flex-wrap items-center gap-2">
-              <SeverityBadge severity={selectedFinding.severity} />
-              <StatusBadge status={selectedFinding.triageStatus} />
+              <SeverityBadge severity={selectedDetail.severity} />
+              <StatusBadge status={selectedDetail.status} />
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
+              <div className="p-2 border border-vg-border bg-vg-void rounded-[2px]">
+                <div className="text-[10px] uppercase text-vg-text-dim">Confidence</div>
+                <div className="text-vg-text mt-0.5 tabular-nums">
+                  {Math.round(asNumber(selectedDetail.confidence) * 100)}%
+                </div>
+              </div>
+              <div className="p-2 border border-vg-border bg-vg-void rounded-[2px]">
+                <div className="text-[10px] uppercase text-vg-text-dim">Risk Score</div>
+                <div className="text-vg-text mt-0.5 tabular-nums">
+                  {Math.round(asNumber(selectedDetail.risk_score))}/100
+                </div>
+              </div>
+              <div className="p-2 border border-vg-border bg-vg-void rounded-[2px]">
+                <div className="text-[10px] uppercase text-vg-text-dim">Anomaly Score</div>
+                <div className="text-vg-amber mt-0.5 tabular-nums">
+                  {selectedDetail.anomaly_score !== null
+                    ? `${Math.round(asNumber(selectedDetail.anomaly_score) * 100)}%`
+                    : 'N/A'}
+                </div>
+              </div>
+              <div className="p-2 border border-vg-border bg-vg-void rounded-[2px]">
+                <div className="text-[10px] uppercase text-vg-text-dim">Evidence</div>
+                <div className="text-vg-text mt-0.5 tabular-nums">{selectedDetail.event_count} rows</div>
+              </div>
             </div>
 
             <p className="text-[12px] leading-relaxed text-vg-text-secondary">
-              {selectedFinding.description}
+              {selectedDetail.explanation}
             </p>
 
-            <div className="grid grid-cols-2 gap-3 text-[11px] font-mono">
-              <div className="p-2.5 border border-vg-border bg-vg-void rounded-[2px]">
-                <div className="text-[10px] uppercase text-vg-text-dim">First Seen</div>
-                <div className="text-vg-text mt-0.5 tabular-nums">
-                  {formatUtcTimestamp(selectedFinding.firstSeenAt)}
+            {mlContributions.length > 0 && (
+              <div>
+                <div className="text-[10px] font-mono uppercase tracking-[0.1em] text-vg-text-muted mb-2">
+                  Top Contributing Behavioral Features
+                </div>
+                <div className="space-y-1.5">
+                  {mlContributions.map((feat) => (
+                    <div
+                      key={feat.feature}
+                      className="flex items-center justify-between px-2.5 py-1.5 border border-vg-border bg-vg-void rounded-[2px] text-[11px] font-mono"
+                    >
+                      <span className="text-vg-text">{feat.feature}</span>
+                      <span className="text-vg-text-secondary tabular-nums">
+                        obs={feat.value} · mean={feat.baseline_mean} ·{' '}
+                        <span className="text-vg-amber">z={feat.z_score}</span>
+                      </span>
+                    </div>
+                  ))}
                 </div>
               </div>
-              <div className="p-2.5 border border-vg-border bg-vg-void rounded-[2px]">
-                <div className="text-[10px] uppercase text-vg-text-dim">Last Seen</div>
-                <div className="text-vg-text mt-0.5 tabular-nums">
-                  {formatUtcTimestamp(selectedFinding.lastSeenAt)}
-                </div>
-              </div>
-            </div>
+            )}
 
             <div>
               <div className="text-[10px] font-mono uppercase tracking-[0.1em] text-vg-text-muted mb-2">
-                Supporting Evidence Logs ({linkedEvents.length})
+                Supporting Evidence ({selectedDetail.evidence_events.length})
               </div>
               <div className="space-y-2">
-                {linkedEvents.map((evt) => (
+                {selectedDetail.evidence_events.map(({ role, event }) => (
                   <div
-                    key={evt.id}
+                    key={event.id}
                     className="p-2.5 border border-vg-border-strong bg-[#050709] rounded-[2px]"
                   >
                     <div className="flex items-center justify-between text-[10px] font-mono text-vg-text-muted mb-1">
                       <span>
-                        {evt.sourceType.toUpperCase()} · Line #{evt.lineNumber}
+                        {event.source_type.toUpperCase()} · {event.event_id} · {role}
                       </span>
-                      <span>{formatUtcTimestamp(evt.timestamp)}</span>
+                      <span>{event.timestamp}</span>
                     </div>
                     <pre className="text-[11px] font-mono text-vg-emerald-bright whitespace-pre-wrap break-all">
-                      {evt.rawMessage}
+                      {event.raw_log}
                     </pre>
                   </div>
                 ))}
@@ -427,20 +595,20 @@ export function DetectionsPage() {
 
             <div className="border-t border-vg-border pt-4 space-y-3">
               <div className="text-[10px] font-mono uppercase tracking-[0.1em] text-vg-text-muted">
-                Analyst Triage Decision
+                Triage Decision
               </div>
               <Textarea
                 rows={3}
                 value={triageNote}
                 onChange={(e) => setTriageNote(e.target.value)}
-                placeholder="Document rationale for confirmation, suppression, or false positive…"
+                placeholder="Document triage rationale…"
                 className="w-full"
               />
               <div className="flex flex-wrap gap-2">
                 <Button
                   variant="danger"
                   size="sm"
-                  onClick={() => handleTriage(selectedFinding, 'confirmed')}
+                  onClick={() => void handleTriage(selectedDetail, 'confirmed')}
                 >
                   <Check className="w-3.5 h-3.5" />
                   Confirm Threat
@@ -448,25 +616,19 @@ export function DetectionsPage() {
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => handleTriage(selectedFinding, 'false_positive')}
+                  onClick={() => void handleTriage(selectedDetail, 'false_positive')}
                 >
                   False Positive
                 </Button>
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => handleTriage(selectedFinding, 'suppressed')}
+                  onClick={() => void handleTriage(selectedDetail, 'suppressed')}
                 >
                   <EyeOff className="w-3.5 h-3.5" />
                   Suppress
                 </Button>
               </div>
-              {selectedFinding.triagedBy && (
-                <div className="text-[10px] font-mono text-vg-text-dim">
-                  Last triaged by {selectedFinding.triagedBy}
-                  {selectedFinding.triagedAt ? ` · ${formatUtcTimestamp(selectedFinding.triagedAt)}` : ''}
-                </div>
-              )}
             </div>
           </>
         )}

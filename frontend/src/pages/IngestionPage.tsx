@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -61,12 +60,10 @@ const LOG_STATUS_STYLES: Record<BackendLogFile['status'], string> = {
 type HealthState = 'checking' | 'connected' | 'degraded' | 'offline';
 
 export function IngestionPage() {
-  const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);
-  const sessionMode = useVaultStore((s) => s.sessionMode);
   const apiToken = useVaultStore((s) => s.apiToken);
+  const refreshTick = useVaultStore((s) => s.refreshTick);
   const pushToast = useVaultStore((s) => s.pushToast);
-  const isLive = sessionMode === 'live' && Boolean(apiToken);
 
   // Live backend health status
   const [healthState, setHealthState] = useState<HealthState>('checking');
@@ -138,7 +135,7 @@ export function IngestionPage() {
   }, [probeHealth]);
 
   useEffect(() => {
-    if (isLive && apiToken) {
+    if (apiToken) {
       void fetchLogs();
     } else {
       setLogs([]);
@@ -146,7 +143,7 @@ export function IngestionPage() {
       setLastResult(null);
       setSelectedLog(null);
     }
-  }, [isLive, apiToken, fetchLogs]);
+  }, [apiToken, fetchLogs, refreshTick]);
 
   const handleFilePick = (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -156,11 +153,7 @@ export function IngestionPage() {
   };
 
   const handleUpload = async () => {
-    if (!selectedFile) return;
-    if (!isLive || !apiToken) {
-      setUploadError('Sign in with Live API to upload and normalize security logs.');
-      return;
-    }
+    if (!selectedFile || !apiToken) return;
 
     setUploading(true);
     setUploadError(null);
@@ -233,113 +226,76 @@ export function IngestionPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Ingestion"
         title="Log Ingestion"
-        description="Upload CSV and JSON security logs for SHA-256 hashing, UTC normalization, and deduplication."
         actions={
-          <div className="flex items-center gap-2">
-            <span
-              title={healthDetail}
-              className={cn(
-                'inline-flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-mono uppercase border rounded-[2px]',
-                healthState === 'connected'
-                  ? 'bg-vg-emerald-bg text-vg-emerald-bright border-vg-emerald-border'
-                  : healthState === 'degraded'
-                    ? 'bg-vg-critical-bg text-vg-critical border-vg-critical-border'
-                    : 'bg-vg-amber-bg text-vg-amber border-vg-amber-border',
-              )}
-            >
-              <Database className="w-3 h-3" />
-              {healthState === 'connected'
-                ? 'API Ready'
+          <span
+            title={healthDetail}
+            className={cn(
+              'inline-flex items-center gap-1.5 px-2 py-1 text-[10px] font-mono uppercase border rounded-[2px]',
+              healthState === 'connected'
+                ? 'bg-vg-emerald-bg text-vg-emerald-bright border-vg-emerald-border'
                 : healthState === 'degraded'
-                  ? 'DB 503'
-                  : healthState === 'offline'
-                    ? 'Offline'
-                    : 'Checking…'}
-            </span>
-            <Button variant="secondary" size="sm" onClick={() => void probeHealth()}>
-              <RefreshCw className={cn('w-3.5 h-3.5', healthState === 'checking' && 'animate-spin')} />
-              Refresh
-            </Button>
-          </div>
+                  ? 'bg-vg-critical-bg text-vg-critical border-vg-critical-border'
+                  : 'bg-vg-amber-bg text-vg-amber border-vg-amber-border',
+            )}
+          >
+            <Database className="w-3 h-3" />
+            {healthState === 'connected'
+              ? 'API Ready'
+              : healthState === 'degraded'
+                ? 'DB Unavailable'
+                : healthState === 'offline'
+                  ? 'Offline'
+                  : 'Checking…'}
+          </span>
         }
       />
 
-      {!isLive && (
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border border-vg-border bg-vg-surface rounded-[2px]">
-          <span className="text-[12px] text-vg-text-secondary">
-            Live backend uploads require an active API session.
-          </span>
-          <Button variant="primary" size="xs" onClick={() => navigate('/login')}>
-            Sign In with Live API
-          </Button>
-        </div>
-      )}
-
-      {/* Aggregate KPI row from live DB */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <MetricCard
-          label="Total Records Seen"
+          label="Records"
           value={formatNumber(totals.totalRecords)}
-          meta={`${logsTotal} log file(s) in PostgreSQL`}
+          meta={`${logsTotal} file(s)`}
           tone="neutral"
           icon={<FileCode2 className="w-4 h-4" />}
         />
         <MetricCard
-          label="Valid Normalized Events"
+          label="Valid Events"
           value={formatNumber(totals.validRecords)}
-          meta="Stored in security_events (UTC)"
           tone="emerald"
           icon={<CheckCircle2 className="w-4 h-4" />}
         />
         <MetricCard
-          label="Invalid Records Preserved"
+          label="Invalid Records"
           value={formatNumber(totals.invalidRecords)}
-          meta="Saved in ingestion_errors table"
           tone={totals.invalidRecords > 0 ? 'critical' : 'emerald'}
           icon={<ShieldAlert className="w-4 h-4" />}
         />
         <MetricCard
-          label="Duplicate Records Skipped"
+          label="Duplicates"
           value={formatNumber(totals.duplicateRecords)}
-          meta="SHA-256 event fingerprint dedupe"
           tone={totals.duplicateRecords > 0 ? 'amber' : 'neutral'}
           icon={<AlertTriangle className="w-4 h-4" />}
         />
       </div>
 
-      {/* Upload Dropzone & Real Byte Progress */}
-      <Panel
-        title="Upload Structured Security Log"
-        subtitle="Accepted formats: .csv, .json, .jsonl, .ndjson · Streaming SHA-256 vault storage"
-      >
-        <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
-          <div className="space-y-3">
-            <div>
-              <label className="block text-[10px] font-mono uppercase tracking-[0.08em] text-vg-text-muted mb-1">
-                Log Category
-              </label>
-              <Select
-                value={logCategory}
-                onChange={(e) => setLogCategory(e.target.value as BackendLogCategory)}
-                className="w-full text-[12px]"
-              >
-                {LOG_CATEGORY_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div className="p-2.5 border border-vg-border bg-vg-void text-[10px] font-mono text-vg-text-muted space-y-1">
-              <div className="text-vg-emerald">STANDARD EVENT SCHEMA</div>
-              <div>event_id · timestamp (UTC)</div>
-              <div>source_ip · destination_ip</div>
-              <div>username · hostname</div>
-              <div>event_type · action · status</div>
-              <div>severity · raw_log · source_file</div>
-            </div>
+      <Panel title="Upload Security Log">
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+            <label className="text-[11px] font-mono uppercase tracking-[0.06em] text-vg-text-muted shrink-0">
+              Category
+            </label>
+            <Select
+              value={logCategory}
+              onChange={(e) => setLogCategory(e.target.value as BackendLogCategory)}
+              className="w-full sm:w-64 text-[12px]"
+            >
+              {LOG_CATEGORY_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </Select>
           </div>
 
           <div
@@ -354,7 +310,7 @@ export function IngestionPage() {
               handleFilePick(e.dataTransfer.files);
             }}
             className={cn(
-              'lg:col-span-3 border border-dashed rounded-[2px] flex flex-col items-center justify-center p-7 text-center transition-colors',
+              'border border-dashed rounded-[2px] flex flex-col items-center justify-center p-7 text-center transition-colors',
               isDragging
                 ? 'border-vg-emerald bg-vg-emerald-bg/40'
                 : 'border-vg-border-strong bg-vg-void/70',
@@ -367,26 +323,20 @@ export function IngestionPage() {
               onChange={(e) => handleFilePick(e.target.files)}
               className="hidden"
             />
-            <Upload className="w-7 h-7 text-vg-emerald mb-2.5" strokeWidth={1.5} />
+            <Upload className="w-6 h-6 text-vg-emerald mb-2" strokeWidth={1.5} />
             {selectedFile ? (
-              <div className="space-y-2">
+              <div className="space-y-1">
                 <div className="text-[13px] font-mono font-semibold text-vg-text">
                   {selectedFile.name}
                 </div>
                 <div className="text-[11px] font-mono text-vg-text-muted">
-                  {formatBytes(selectedFile.size)} · Category: {logCategory}
+                  {formatBytes(selectedFile.size)}
                 </div>
               </div>
             ) : (
-              <>
-                <h3 className="text-[14px] font-semibold text-vg-text">
-                  Drop a CSV or JSON security log file here
-                </h3>
-                <p className="text-[12px] text-vg-text-muted mt-1 max-w-md">
-                  Supports Authentication, Linux System, Windows Security, Web Server, and Network
-                  Firewall logs. Invalid records are preserved and reported—never discarded.
-                </p>
-              </>
+              <div className="text-[13px] text-vg-text-secondary">
+                Drop `.csv`, `.json`, `.jsonl`, or `.ndjson` log file
+              </div>
             )}
 
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
@@ -396,19 +346,13 @@ export function IngestionPage() {
               {selectedFile && (
                 <Button
                   variant="primary"
-                  disabled={uploading || !isLive}
+                  disabled={uploading || !apiToken}
                   onClick={() => void handleUpload()}
                 >
                   {uploading ? 'Uploading & Parsing…' : 'Upload & Normalize'}
                 </Button>
               )}
             </div>
-
-            {!isLive && selectedFile && (
-              <div className="mt-2 text-[11px] font-mono text-vg-amber">
-                Sign in with Live API to upload this file.
-              </div>
-            )}
 
             {uploading && (
               <div className="mt-4 w-full max-w-md space-y-1.5 text-left">
@@ -521,11 +465,7 @@ export function IngestionPage() {
       {/* Live Logs Registry Table */}
       <Panel
         title="Ingested Files"
-        subtitle={
-          isLive
-            ? `${logsTotal} file(s) stored`
-            : 'Requires Live API session'
-        }
+        subtitle={`${logsTotal} file(s) stored`}
         noPadding
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -535,13 +475,11 @@ export function IngestionPage() {
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search filename or SHA-256…"
               className="h-7 w-48 font-mono text-[11px]"
-              disabled={!isLive}
             />
             <Select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
               className="h-7 text-[11px]"
-              disabled={!isLive}
             >
               <option value="all">All Statuses</option>
               <option value="completed">Completed</option>
@@ -551,7 +489,7 @@ export function IngestionPage() {
             <Button
               variant="ghost"
               size="xs"
-              disabled={!isLive || logsLoading}
+              disabled={logsLoading}
               onClick={() => void fetchLogs()}
             >
               <RefreshCw className={cn('w-3.5 h-3.5', logsLoading && 'animate-spin')} />
@@ -559,16 +497,7 @@ export function IngestionPage() {
           </div>
         }
       >
-        {!isLive ? (
-          <div className="p-4">
-            <EmptyState
-              title="Live API session required"
-              description="Sign in with your backend credentials to upload CSV/JSON logs and browse ingested evidence."
-              actionLabel="Sign In"
-              onAction={() => navigate('/login')}
-            />
-          </div>
-        ) : logsLoading ? (
+        {logsLoading ? (
           <TableSkeleton rows={5} />
         ) : logsError ? (
           <div className="p-4 text-[12px] font-mono text-vg-critical">{logsError}</div>
@@ -576,7 +505,7 @@ export function IngestionPage() {
           <div className="p-4">
             <EmptyState
               title="No log files ingested yet"
-              description="Upload a CSV or JSON security log above to normalize and store events in PostgreSQL."
+              description="Upload a CSV or JSON security log above to normalize and store events."
             />
           </div>
         ) : (

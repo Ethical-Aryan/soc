@@ -3,10 +3,10 @@
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import get_current_user
+from app.api.dependencies import get_current_user, require_roles
 from app.db.session import get_db
 from app.models.entities import User
 from app.models.enums import (
@@ -14,20 +14,26 @@ from app.models.enums import (
     IncidentStatus,
     Severity,
     SourceType,
+    UserRole,
 )
 from app.schemas.api_schemas import (
+    CreateIncidentNoteRequest,
     DashboardStatsResponse,
     IncidentDetailRead,
+    IncidentNoteRead,
     IncidentSummaryRead,
     PaginatedResponse,
     SecurityEventRead,
+    UpdateIncidentStatusRequest,
 )
 from app.services.forensic_service import (
+    add_incident_note,
     get_dashboard_stats,
     get_incident_detail,
     list_incidents,
     list_security_events,
     paginate_meta,
+    update_incident_status,
 )
 
 router = APIRouter()
@@ -41,9 +47,9 @@ router = APIRouter()
 )
 def dashboard_stats(
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> DashboardStatsResponse:
-    return get_dashboard_stats(db)
+    return get_dashboard_stats(db, workspace_id=current_user.workspace_id)
 
 
 @router.get(
@@ -69,10 +75,11 @@ def get_events(
     date_to: datetime | None = Query(default=None),
     search: str | None = Query(default=None, max_length=128),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> PaginatedResponse[SecurityEventRead]:
     items, total = list_security_events(
         db,
+        workspace_id=current_user.workspace_id,
         page=page,
         page_size=page_size,
         log_file_id=log_file_id,
@@ -113,10 +120,11 @@ def get_incidents(
     date_from: datetime | None = Query(default=None),
     date_to: datetime | None = Query(default=None),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> PaginatedResponse[IncidentSummaryRead]:
     items, total = list_incidents(
         db,
+        workspace_id=current_user.workspace_id,
         page=page,
         page_size=page_size,
         severity=severity.value if severity else None,
@@ -143,6 +151,57 @@ def get_incidents(
 def get_incident_by_id(
     incident_id: UUID,
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> IncidentDetailRead:
-    return get_incident_detail(db, incident_id)
+    return get_incident_detail(db, incident_id, workspace_id=current_user.workspace_id)
+
+
+@router.patch(
+    "/incidents/{incident_id}/status",
+    response_model=IncidentDetailRead,
+    tags=["Incidents"],
+    summary="Update incident status",
+)
+def patch_incident_status(
+    incident_id: UUID,
+    payload: UpdateIncidentStatusRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles(UserRole.ADMIN, UserRole.LEAD_INVESTIGATOR, UserRole.ANALYST)
+    ),
+) -> IncidentDetailRead:
+    return update_incident_status(
+        db,
+        incident_id=incident_id,
+        status=payload.status,
+        actor=current_user,
+        request_id=getattr(request.state, "request_id", "unknown"),
+        ip_address=request.client.host if request.client else None,
+    )
+
+
+@router.post(
+    "/incidents/{incident_id}/notes",
+    response_model=IncidentNoteRead,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Incidents"],
+    summary="Append analyst investigation note to incident",
+)
+def create_incident_note(
+    incident_id: UUID,
+    payload: CreateIncidentNoteRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles(UserRole.ADMIN, UserRole.LEAD_INVESTIGATOR, UserRole.ANALYST)
+    ),
+) -> IncidentNoteRead:
+    return add_incident_note(
+        db,
+        incident_id=incident_id,
+        payload=payload,
+        actor=current_user,
+        request_id=getattr(request.state, "request_id", "unknown"),
+        ip_address=request.client.host if request.client else None,
+    )

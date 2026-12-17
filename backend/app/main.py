@@ -1,11 +1,13 @@
 """FastAPI application factory for VAULTGUARD."""
 
 from contextlib import asynccontextmanager
+import time
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.routers import (
+    admin_vault,
     assistant,
     auth,
     detections,
@@ -13,6 +15,7 @@ from app.api.v1.routers import (
     graph,
     health,
     logs,
+    ml,
     reconstruction,
     reports,
 )
@@ -21,6 +24,8 @@ from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 from app.core.middleware import RequestContextMiddleware
 from app.core.rate_limit import RateLimitMiddleware
+from app.db.session import get_session_factory
+from app.services.auth_service import bootstrap_initial_admin
 
 
 def _init_error_monitoring(dsn: str, env: str, traces_rate: float, logger) -> None:
@@ -51,7 +56,15 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        logger.info("vaultguard_starting", env=settings.app_env)
+        boot_start = time.perf_counter()
+        if settings.bootstrap_admin_email and settings.bootstrap_admin_password:
+            try:
+                with get_session_factory()() as db:
+                    bootstrap_initial_admin(db, settings)
+            except Exception as exc:
+                logger.warning("bootstrap_admin_skipped", reason=type(exc).__name__)
+        boot_ms = round((time.perf_counter() - boot_start) * 1000.0, 2)
+        logger.info("vaultguard_starting", env=settings.app_env, startup_ms=boot_ms)
         yield
         logger.info("vaultguard_stopped")
 
@@ -74,7 +87,7 @@ def create_app() -> FastAPI:
     )
 
     app.add_middleware(RateLimitMiddleware, settings=settings)
-    app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(RequestContextMiddleware, settings=settings)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins_list,
@@ -95,6 +108,8 @@ def create_app() -> FastAPI:
     app.include_router(assistant.router, prefix=prefix)
     app.include_router(reports.router, prefix=prefix)
     app.include_router(forensics.router, prefix=prefix)
+    app.include_router(admin_vault.router, prefix=prefix)
+    app.include_router(ml.router, prefix=prefix)
 
     return app
 

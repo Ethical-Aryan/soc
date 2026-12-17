@@ -184,7 +184,7 @@ def call_llm_provider(
             with httpx.Client(timeout=timeout) as client:
                 resp = client.post(
                     url,
-                    params={"key": settings.ai_api_key},
+                    headers={"x-goog-api-key": settings.ai_api_key},
                     json={
                         "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
                         "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
@@ -204,6 +204,83 @@ def call_llm_provider(
             base = (settings.ai_base_url or "https://api.openai.com/v1").rstrip("/")
             with httpx.Client(timeout=timeout) as client:
                 resp = client.post(
+                    f"{base}/chat/completions",
+                    headers={"Authorization": f"Bearer {settings.ai_api_key}"},
+                    json={
+                        "model": model,
+                        "temperature": 0.1,
+                        "response_format": {"type": "json_object"},
+                        "messages": [
+                            {"role": "system", "content": SYSTEM_PROMPT},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                    },
+                )
+                resp.raise_for_status()
+                text = resp.json()["choices"][0]["message"]["content"]
+            parsed = ModelDraftOutput.model_validate_json(text)
+            return parsed, "openai_compatible", model, True
+    except Exception:
+        fallback = build_deterministic_fallback_draft(ctx)
+        fallback.uncertainty_notes.append(
+            f"Configured AI provider '{settings.ai_provider}' failed or returned invalid JSON; degraded safely to deterministic RAG fallback."
+        )
+        return fallback, "deterministic-rag-fallback", settings.ai_model or "unavailable", False
+
+    return (
+        build_deterministic_fallback_draft(ctx),
+        "deterministic-rag-fallback",
+        "none",
+        False,
+    )
+
+
+async def call_llm_provider_async(
+    ctx: RetrievedContext,
+    settings: Settings,
+) -> tuple[ModelDraftOutput, str, str, bool]:
+    """Async non-blocking LLM invocation with Gemini header auth & deterministic fallback."""
+    if not is_ai_provider_configured(settings):
+        return (
+            build_deterministic_fallback_draft(ctx),
+            "deterministic-rag-fallback",
+            "none",
+            False,
+        )
+
+    user_prompt = _build_user_prompt(ctx)
+    timeout = httpx.Timeout(settings.ai_timeout_seconds)
+
+    try:
+        if settings.ai_provider == "gemini":
+            model = settings.ai_model or "gemini-2.0-flash"
+            url = (
+                settings.ai_base_url
+                or f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            )
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                resp = await client.post(
+                    url,
+                    headers={"x-goog-api-key": settings.ai_api_key},
+                    json={
+                        "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                        "generationConfig": {
+                            "temperature": 0.1,
+                            "responseMimeType": "application/json",
+                        },
+                    },
+                )
+                resp.raise_for_status()
+                text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+            parsed = ModelDraftOutput.model_validate_json(text)
+            return parsed, "gemini", model, True
+
+        if settings.ai_provider == "openai_compatible":
+            model = settings.ai_model or "gpt-4o-mini"
+            base = (settings.ai_base_url or "https://api.openai.com/v1").rstrip("/")
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                resp = await client.post(
                     f"{base}/chat/completions",
                     headers={"Authorization": f"Bearer {settings.ai_api_key}"},
                     json={

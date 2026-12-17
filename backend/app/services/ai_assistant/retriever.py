@@ -64,14 +64,43 @@ def _score_event(item: RetrievedEvidenceItem, terms: set[str], q_lower: str) -> 
     return score
 
 
+_EMBED_MODEL = None
+_EMBED_TRIED = False
+
+
+def _optional_semantic_scores(question: str, items: list[RetrievedEvidenceItem]) -> dict[str, float]:
+    """Optionally score items via local all-MiniLM-L6-v2 when sentence-transformers is installed."""
+    global _EMBED_MODEL, _EMBED_TRIED
+    if not items:
+        return {}
+    if not _EMBED_TRIED:
+        _EMBED_TRIED = True
+        try:
+            from sentence_transformers import SentenceTransformer  # type: ignore[import-not-found]
+
+            _EMBED_MODEL = SentenceTransformer("all-MiniLM-L6-v2", local_files_only=True)
+        except Exception:
+            _EMBED_MODEL = None
+    if _EMBED_MODEL is None:
+        return {}
+    try:
+        q_emb = _EMBED_MODEL.encode([question], normalize_embeddings=True)[0]
+        docs = [f"{i.event_type} {i.action} {i.username or ''} {i.sanitized_log[:300]}" for i in items]
+        d_embs = _EMBED_MODEL.encode(docs, normalize_embeddings=True)
+        return {items[idx].event_id: float(max(0.0, d_embs[idx] @ q_emb)) * 6.0 for idx in range(len(items))}
+    except Exception:
+        return {}
+
+
 def retrieve_evidence_context(
     db: Session,
     *,
+    workspace_id: str = "default",
     question: str,
     incident_id: UUID | None = None,
     max_events: int = 15,
 ) -> RetrievedContext:
-    """Retrieve strictly read-only evidence rows from PostgreSQL and sanitize untrusted logs."""
+    """Retrieve strictly read-only workspace-scoped evidence rows and sanitize untrusted logs."""
     q_terms = _extract_query_terms(question)
     q_lower = question.lower()
     all_injection_flags: set[str] = set()
@@ -92,7 +121,7 @@ def retrieve_evidence_context(
         inc = db.scalar(
             select(Incident)
             .options(joinedload(Incident.incident_events).joinedload(IncidentEvent.event))
-            .where(Incident.id == incident_id)
+            .where(Incident.id == incident_id, Incident.workspace_id == workspace_id)
         )
         if inc is None:
             raise NotFoundError(f"Incident '{incident_id}' not found.")
@@ -133,7 +162,10 @@ def retrieve_evidence_context(
     else:
         rows = list(
             db.scalars(
-                select(SecurityEvent).order_by(desc(SecurityEvent.event_timestamp)).limit(200)
+                select(SecurityEvent)
+                .where(SecurityEvent.workspace_id == workspace_id)
+                .order_by(desc(SecurityEvent.event_timestamp))
+                .limit(200)
             ).all()
         )
         for ev in rows:
@@ -161,6 +193,11 @@ def retrieve_evidence_context(
             affected_users = sorted({r.username for r in rows if r.username})[:10]
             affected_hosts = sorted({r.host for r in rows if r.host})[:10]
 
+    # Optional local semantic rerank bonus (no network calls; silent fallback if model unavailable)
+    sem_scores = _optional_semantic_scores(question, candidates)
+    for item in candidates:
+        item.score += sem_scores.get(item.event_id, 0.0)
+
     # Rank strictly by relevance + severity, keeping deterministic tie-break by timestamp
     candidates.sort(key=lambda i: (i.score, i.timestamp_iso), reverse=True)
     selected_events = sorted(candidates[:max_events], key=lambda i: i.timestamp_iso)
@@ -171,13 +208,14 @@ def retrieve_evidence_context(
         db.scalars(
             select(Detection)
             .where(
+                Detection.workspace_id == workspace_id,
                 Detection.status.notin_(
                     [
                         DetectionStatus.BENIGN.value,
                         DetectionStatus.FALSE_POSITIVE.value,
                         DetectionStatus.SUPPRESSED.value,
                     ]
-                )
+                ),
             )
             .order_by(desc(Detection.risk_score))
             .limit(40)

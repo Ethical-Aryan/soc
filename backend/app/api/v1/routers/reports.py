@@ -35,10 +35,11 @@ def get_reports(
     report_status: ReportStatus | None = Query(default=None, alias="status"),
     report_format: ReportFormat | None = Query(default=None),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> PaginatedResponse[ReportRead]:
     items, total = list_reports(
         db,
+        workspace_id=current_user.workspace_id,
         page=page,
         page_size=page_size,
         incident_id=incident_id,
@@ -97,11 +98,12 @@ def get_report_detail(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> ReportRead:
-    report = get_report_or_404(db, report_id)
+    report = get_report_or_404(db, report_id, workspace_id=current_user.workspace_id)
     write_evidence_record(
         db,
         action=EvidenceAction.VIEWED,
         integrity_hash=report.sha256_hash,
+        workspace_id=current_user.workspace_id,
         incident_id=report.incident_id,
         actor_id=current_user.id,
         ip_address=request.client.host if request.client else None,
@@ -113,6 +115,7 @@ def get_report_detail(
         resource_type="investigation_report",
         resource_id=report.report_code,
         actor_id=current_user.id,
+        workspace_id=current_user.workspace_id,
         request_id=getattr(request.state, "request_id", "unknown"),
         method="GET",
         path=f"/api/reports/{report_id}",

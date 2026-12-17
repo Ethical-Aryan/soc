@@ -12,7 +12,7 @@ services:
     dockerfilePath: ./infra/docker/backend.Dockerfile
     dockerContext: .
     region: oregon
-    plan: free
+    plan: starter # Persistent disk (/data) requires starter tier or higher on Render
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
@@ -47,12 +47,20 @@ services:
       - key: RATE_LIMIT_DEFAULT_PER_MINUTE
         value: "120"
       - key: EVIDENCE_STORAGE_DIR
-        value: /tmp/vaultguard/evidence
+        value: /data/evidence
       - key: REPORTS_STORAGE_DIR
-        value: /tmp/vaultguard/reports
+        value: /data/reports
+      - key: FORWARDED_ALLOW_IPS
+        value: 10.0.0.0/8,100.64.0.0/10,172.16.0.0/12,127.0.0.1
+      - key: TRUSTED_PROXY_CIDRS
+        value: 10.0.0.0/8,100.64.0.0/10,172.16.0.0/12,127.0.0.1,::1
       - key: AI_PROVIDER
         value: none
       - key: AI_API_KEY
         sync: false
       - key: SENTRY_DSN
         sync: false
+    disk:
+      name: vaultguard-data
+      mountPath: /data
+      sizeGB: 1

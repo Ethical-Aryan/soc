@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -14,8 +14,6 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
-  ComposedChart,
-  Line,
   Pie,
   PieChart,
   ResponsiveContainer,
@@ -23,6 +21,12 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import {
+  fetchDashboardStats,
+  listBackendEvents,
+  type BackendDashboardStats,
+  type BackendSecurityEvent,
+} from '@/api/client';
 import { SocChartTooltip } from '@/components/charts/SocChartTooltip';
 import {
   DashboardSkeleton,
@@ -38,7 +42,6 @@ import {
   SeverityBadge,
   StatusBadge,
 } from '@/components/ui/Primitives';
-import { MOCK_ACTIVITY_SERIES, MOCK_TOP_SOURCE_IPS } from '@/data/mockDataset';
 import { useVaultStore } from '@/services/useVaultStore';
 import type { SecurityEvent, Severity, SourceType } from '@/types/forensics';
 import { formatNumber, formatShortDate, formatUtcTimestamp } from '@/utils/format';
@@ -50,112 +53,115 @@ const SEVERITY_COLORS: Record<Severity, string> = {
   low: '#64748b',
 };
 
+function mapBackendEvent(ev: BackendSecurityEvent): SecurityEvent {
+  return {
+    id: ev.event_id,
+    caseId: 'workspace',
+    evidenceFileId: ev.log_file_id,
+    lineNumber: ev.line_number,
+    timestamp: ev.timestamp,
+    sourceType: (ev.source_type === 'auth' || ev.source_type === 'network' || ev.source_type === 'server'
+      ? ev.source_type
+      : 'server') as SourceType,
+    category: ev.event_type,
+    action: ev.action,
+    outcome: (ev.status === 'success' || ev.status === 'failure' ? ev.status : 'unknown') as SecurityEvent['outcome'],
+    severity: ev.severity,
+    srcIp: ev.source_ip,
+    srcPort: ev.source_port ?? null,
+    dstIp: ev.destination_ip,
+    dstPort: ev.destination_port ?? null,
+    protocol: ev.protocol ?? null,
+    username: ev.username,
+    host: ev.hostname,
+    processName: ev.process_name ?? null,
+    rawMessage: ev.raw_log,
+  };
+}
+
 export function OverviewPage() {
   const navigate = useNavigate();
-  const cases = useVaultStore((s) => s.cases);
-  const events = useVaultStore((s) => s.events);
-  const findings = useVaultStore((s) => s.findings);
-  const incidents = useVaultStore((s) => s.incidents);
-  const activeCaseId = useVaultStore((s) => s.activeCaseId);
-  const dateRange = useVaultStore((s) => s.dateRange);
+  const apiToken = useVaultStore((s) => s.apiToken);
   const globalSearch = useVaultStore((s) => s.globalSearch);
-  const isSimulatingLoad = useVaultStore((s) => s.isSimulatingLoad);
+  const refreshTick = useVaultStore((s) => s.refreshTick);
 
   const [severityFilter, setSeverityFilter] = useState<Severity | 'all'>('all');
   const [sourceFilter, setSourceFilter] = useState<SourceType | 'all'>('all');
   const [ipFilter, setIpFilter] = useState<string | null>(null);
   const [selectedEvent, setSelectedEvent] = useState<SecurityEvent | null>(null);
 
-  const scopedCases = useMemo(
-    () => (activeCaseId === 'all' ? cases : cases.filter((c) => c.id === activeCaseId)),
-    [cases, activeCaseId],
-  );
-  const scopedEvents = useMemo(
-    () => (activeCaseId === 'all' ? events : events.filter((e) => e.caseId === activeCaseId)),
-    [events, activeCaseId],
-  );
-  const scopedFindings = useMemo(
-    () => (activeCaseId === 'all' ? findings : findings.filter((f) => f.caseId === activeCaseId)),
-    [findings, activeCaseId],
-  );
-  const scopedIncidents = useMemo(
-    () => (activeCaseId === 'all' ? incidents : incidents.filter((i) => i.caseId === activeCaseId)),
-    [incidents, activeCaseId],
-  );
+  const [stats, setStats] = useState<BackendDashboardStats | null>(null);
+  const [events, setEvents] = useState<SecurityEvent[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const totalEventsAnalyzed = scopedCases.reduce((sum, c) => sum + c.totalEvents, 0);
-  const activeIncidentsCount = scopedIncidents.filter((i) => i.status !== 'resolved').length;
-  const criticalAlertsCount = scopedFindings.filter(
-    (f) => f.severity === 'critical' && f.triageStatus !== 'false_positive',
-  ).length;
-  const highRiskEntitiesCount = useMemo(() => {
-    const entities = new Set<string>();
-    scopedFindings
-      .filter((f) => f.severity === 'critical' || f.severity === 'high')
-      .forEach((f) => {
-        f.affectedEntities.hosts.forEach((h) => entities.add(h));
-        f.affectedEntities.srcIps.forEach((ip) => entities.add(ip));
-        f.affectedEntities.users.forEach((u) => entities.add(u));
-      });
-    return entities.size;
-  }, [scopedFindings]);
+  const loadOverview = useCallback(async () => {
+    if (!apiToken) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const [statsRes, evPage] = await Promise.all([
+        fetchDashboardStats(apiToken),
+        listBackendEvents(apiToken, {
+          page: 1,
+          page_size: 50,
+          severity: severityFilter,
+          source_type: sourceFilter,
+          src_ip: ipFilter ?? undefined,
+          search: globalSearch || undefined,
+        }),
+      ]);
+      setStats(statsRes);
+      setEvents(evPage.items.map(mapBackendEvent));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load overview metrics.');
+    } finally {
+      setLoading(false);
+    }
+  }, [apiToken, severityFilter, sourceFilter, ipFilter, globalSearch]);
+
+  useEffect(() => {
+    void loadOverview();
+  }, [loadOverview, refreshTick]);
 
   const severityDistribution = useMemo(() => {
-    const counts: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
-    scopedEvents.forEach((e) => {
-      counts[e.severity] += 1;
-    });
+    const counts = new Map((stats?.severity_distribution ?? []).map((b) => [b.severity, b.count]));
     return (['critical', 'high', 'medium', 'low'] as Severity[]).map((sev) => ({
       name: sev.toUpperCase(),
       key: sev,
-      value: counts[sev],
+      value: counts.get(sev) ?? 0,
       color: SEVERITY_COLORS[sev],
     }));
-  }, [scopedEvents]);
+  }, [stats]);
 
-  const chartSeries = useMemo(() => {
-    const key = dateRange === 'all' ? '90d' : dateRange;
-    const multiplier = activeCaseId === 'all' ? 1 : activeCaseId === 'case-01' ? 0.78 : 0.22;
-    return MOCK_ACTIVITY_SERIES.filter((b) => b.range === key).map((b) => ({
-      ...b,
-      events: Math.round(b.events * multiplier),
-      alerts: Math.max(1, Math.round(b.alerts * multiplier)),
-      critical: Math.round(b.critical * multiplier),
+  const topSourceIps = useMemo(
+    () =>
+      (stats?.top_source_ips ?? []).map((row) => ({
+        ip: row.src_ip,
+        attempts: row.count,
+        tag: row.src_ip.startsWith('10.') || row.src_ip.startsWith('192.168.') ? 'Internal' : 'External',
+      })),
+    [stats],
+  );
+
+  const sourceTypeSeries = useMemo(() => {
+    const dist = stats?.source_type_distribution ?? {};
+    return Object.entries(dist).map(([label, count]) => ({
+      label: label.toUpperCase(),
+      events: count,
     }));
-  }, [dateRange, activeCaseId]);
+  }, [stats]);
 
-  const filteredEvents = useMemo(() => {
-    const q = globalSearch.trim().toLowerCase();
-    return scopedEvents.filter((evt) => {
-      if (severityFilter !== 'all' && evt.severity !== severityFilter) return false;
-      if (sourceFilter !== 'all' && evt.sourceType !== sourceFilter) return false;
-      if (ipFilter && evt.srcIp !== ipFilter && evt.dstIp !== ipFilter) return false;
-      if (!q) return true;
-      return (
-        evt.rawMessage.toLowerCase().includes(q) ||
-        (evt.srcIp ?? '').toLowerCase().includes(q) ||
-        (evt.dstIp ?? '').toLowerCase().includes(q) ||
-        (evt.username ?? '').toLowerCase().includes(q) ||
-        (evt.host ?? '').toLowerCase().includes(q) ||
-        evt.action.toLowerCase().includes(q)
-      );
-    });
-  }, [scopedEvents, severityFilter, sourceFilter, ipFilter, globalSearch]);
-
-  const clearEventFilters = () => {
+  const clearFilters = () => {
     setSeverityFilter('all');
     setSourceFilter('all');
     setIpFilter(null);
   };
 
-  if (isSimulatingLoad) {
+  if (loading && !stats) {
     return (
       <div>
-        <PageHeader
-          eyebrow="SOC Command Overview"
-          title="Security Operations Dashboard"
-          description="Refreshing simulated forensic telemetry…"
-        />
+        <PageHeader title="Overview" />
         <DashboardSkeleton />
       </div>
     );
@@ -164,148 +170,102 @@ export function OverviewPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Overview"
-        title="Security Dashboard"
-        description="Unified situational awareness across ingested logs, alerts, and active incidents."
+        title="Overview"
         actions={
           <>
             <Button variant="secondary" onClick={() => navigate('/ingestion')}>
               Ingest Logs
             </Button>
             <Button variant="primary" onClick={() => navigate('/graph')}>
-              Open Attack Graph
+              Attack Graph
               <ArrowUpRight className="w-3.5 h-3.5" />
             </Button>
           </>
         }
       />
 
-      {/* 4 Primary KPI Metrics */}
+      {error && (
+        <div className="p-3 border border-vg-critical-border bg-vg-critical-bg text-[11px] font-mono text-vg-critical rounded-[2px]">
+          {error}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <MetricCard
-          label="Total Events Analyzed"
-          value={formatNumber(totalEventsAnalyzed)}
-          trend={`+${dateRange.toUpperCase()} window`}
-          meta={`${scopedCases.length} active case${scopedCases.length === 1 ? '' : 's'} indexed`}
+          label="Events Analyzed"
+          value={formatNumber(stats?.total_events_analyzed ?? 0)}
+          meta={`${stats?.total_log_files ?? 0} file(s)`}
           tone="emerald"
           icon={<Activity className="w-4 h-4" />}
           onClick={() => navigate('/ingestion')}
         />
         <MetricCard
           label="Active Incidents"
-          value={activeIncidentsCount}
-          trend={`${scopedIncidents.filter((i) => i.severity === 'critical').length} critical`}
-          meta="Correlated multi-stage attack clusters"
-          tone={activeIncidentsCount > 0 ? 'amber' : 'emerald'}
+          value={stats?.active_incidents ?? 0}
+          tone={(stats?.active_incidents ?? 0) > 0 ? 'amber' : 'emerald'}
           icon={<FolderSearch className="w-4 h-4" />}
           onClick={() => navigate('/incidents')}
         />
         <MetricCard
           label="Critical Alerts"
-          value={criticalAlertsCount}
-          trend={`${scopedFindings.filter((f) => f.triageStatus === 'new').length} untriaged`}
-          meta="MITRE-mapped high-confidence detections"
-          tone={criticalAlertsCount > 0 ? 'critical' : 'emerald'}
+          value={stats?.critical_alerts ?? 0}
+          tone={(stats?.critical_alerts ?? 0) > 0 ? 'critical' : 'emerald'}
           icon={<ShieldAlert className="w-4 h-4" />}
           onClick={() => navigate('/detections')}
         />
         <MetricCard
           label="High-Risk Entities"
-          value={highRiskEntitiesCount}
-          trend="IPs · Hosts · Accounts"
-          meta="Unique entities linked to high/critical findings"
+          value={stats?.high_risk_entities ?? 0}
           tone="amber"
           icon={<ServerCrash className="w-4 h-4" />}
           onClick={() => navigate('/vault')}
         />
       </div>
 
-      {/* Row 2: Incident Activity Timeline + Threat Severity Distribution */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-        <Panel
-          className="xl:col-span-2"
-          title="Incident Activity Timeline"
-          subtitle={`Event ingestion volume vs. correlated detections (${dateRange.toUpperCase()} mock window)`}
-          actions={
-            <div className="hidden sm:flex items-center gap-3 text-[10px] font-mono text-vg-text-muted">
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2 bg-vg-emerald/70" />
-                Events
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-0.5 bg-vg-amber" />
-                Alerts
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-0.5 bg-vg-critical" />
-                Critical
-              </span>
+        <Panel className="xl:col-span-2" title="Telemetry by Source Type">
+          {sourceTypeSeries.length === 0 ? (
+            <EmptyState
+              title="No telemetry yet"
+              description="Upload CSV or JSON security logs to populate workspace metrics."
+              actionLabel="Upload Logs"
+              onAction={() => navigate('/ingestion')}
+            />
+          ) : (
+            <div className="h-[260px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={sourceTypeSeries} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="2 4" vertical={false} />
+                  <XAxis
+                    dataKey="label"
+                    tick={{ fill: '#6c798a', fontSize: 10, fontFamily: 'JetBrains Mono' }}
+                    axisLine={{ stroke: '#202832' }}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    tick={{ fill: '#6c798a', fontSize: 10, fontFamily: 'JetBrains Mono' }}
+                    axisLine={false}
+                    tickLine={false}
+                    tickFormatter={(v: number) => (v >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))}
+                  />
+                  <Tooltip content={<SocChartTooltip />} />
+                  <Bar
+                    dataKey="events"
+                    name="Events"
+                    fill="#10b981"
+                    fillOpacity={0.3}
+                    stroke="#10b981"
+                    strokeOpacity={0.8}
+                    barSize={28}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
             </div>
-          }
-        >
-          <div className="h-[270px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={chartSeries} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="2 4" vertical={false} />
-                <XAxis
-                  dataKey="label"
-                  tick={{ fill: '#6c798a', fontSize: 10, fontFamily: 'JetBrains Mono' }}
-                  axisLine={{ stroke: '#202832' }}
-                  tickLine={false}
-                />
-                <YAxis
-                  yAxisId="left"
-                  tick={{ fill: '#6c798a', fontSize: 10, fontFamily: 'JetBrains Mono' }}
-                  axisLine={false}
-                  tickLine={false}
-                  tickFormatter={(v: number) => (v >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))}
-                />
-                <YAxis
-                  yAxisId="right"
-                  orientation="right"
-                  tick={{ fill: '#6c798a', fontSize: 10, fontFamily: 'JetBrains Mono' }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <Tooltip content={<SocChartTooltip />} />
-                <Bar
-                  yAxisId="left"
-                  dataKey="events"
-                  name="Events"
-                  fill="#10b981"
-                  fillOpacity={0.28}
-                  stroke="#10b981"
-                  strokeOpacity={0.75}
-                  barSize={22}
-                />
-                <Line
-                  yAxisId="right"
-                  type="monotone"
-                  dataKey="alerts"
-                  name="Alerts"
-                  stroke="#f59e0b"
-                  strokeWidth={2}
-                  dot={{ r: 2.5, fill: '#f59e0b', strokeWidth: 0 }}
-                  activeDot={{ r: 4 }}
-                />
-                <Line
-                  yAxisId="right"
-                  type="monotone"
-                  dataKey="critical"
-                  name="Critical"
-                  stroke="#ef4444"
-                  strokeWidth={2}
-                  dot={{ r: 2.5, fill: '#ef4444', strokeWidth: 0 }}
-                  activeDot={{ r: 4 }}
-                />
-              </ComposedChart>
-            </ResponsiveContainer>
-          </div>
+          )}
         </Panel>
 
         <Panel
-          title="Threat Severity Distribution"
-          subtitle="Click a severity band to filter recent events"
+          title="Severity Distribution"
           actions={
             severityFilter !== 'all' && (
               <Button variant="ghost" size="xs" onClick={() => setSeverityFilter('all')}>
@@ -314,15 +274,15 @@ export function OverviewPage() {
             )
           }
         >
-          <div className="h-[195px] w-full">
+          <div className="h-[190px] w-full">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
                 <Pie
                   data={severityDistribution}
                   dataKey="value"
                   nameKey="name"
-                  innerRadius={52}
-                  outerRadius={78}
+                  innerRadius={50}
+                  outerRadius={76}
                   paddingAngle={2}
                   stroke="#0d1115"
                   strokeWidth={2}
@@ -367,11 +327,9 @@ export function OverviewPage() {
         </Panel>
       </div>
 
-      {/* Row 3: Attack Source IP Visualization + Active Incidents Summary */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
         <Panel
-          title="Top Attack Source IPs"
-          subtitle="Click a bar to isolate matching events (RFC 5737 mock IPs)"
+          title="Top Source IPs"
           actions={
             ipFilter && (
               <Button variant="ghost" size="xs" onClick={() => setIpFilter(null)}>
@@ -381,75 +339,65 @@ export function OverviewPage() {
             )
           }
         >
-          <div className="h-[250px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={MOCK_TOP_SOURCE_IPS}
-                layout="vertical"
-                margin={{ top: 4, right: 16, left: 10, bottom: 0 }}
-              >
-                <CartesianGrid strokeDasharray="2 4" horizontal={false} />
-                <XAxis
-                  type="number"
-                  tick={{ fill: '#6c798a', fontSize: 10, fontFamily: 'JetBrains Mono' }}
-                  axisLine={{ stroke: '#202832' }}
-                  tickLine={false}
-                />
-                <YAxis
-                  type="category"
-                  dataKey="ip"
-                  width={106}
-                  tick={{ fill: '#9aa6b5', fontSize: 10, fontFamily: 'JetBrains Mono' }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <Tooltip content={<SocChartTooltip />} />
-                <Bar
-                  dataKey="attempts"
-                  name="Suspicious Events"
-                  barSize={16}
-                  onClick={(_, index) => {
-                    const row = MOCK_TOP_SOURCE_IPS[index];
-                    if (row) {
-                      setIpFilter((prev) => (prev === row.ip ? null : row.ip));
-                    }
-                  }}
+          {topSourceIps.length === 0 ? (
+            <EmptyState
+              title="No source IPs yet"
+              description="Ingest logs containing network or authentication records."
+            />
+          ) : (
+            <div className="h-[250px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={topSourceIps}
+                  layout="vertical"
+                  margin={{ top: 4, right: 16, left: 10, bottom: 0 }}
                 >
-                  {MOCK_TOP_SOURCE_IPS.map((row) => (
-                    <Cell
-                      key={row.ip}
-                      cursor="pointer"
-                      fill={
-                        row.criticalHits > 0
-                          ? '#ef4444'
-                          : row.tag === 'External'
-                            ? '#f59e0b'
-                            : '#10b981'
+                  <CartesianGrid strokeDasharray="2 4" horizontal={false} />
+                  <XAxis
+                    type="number"
+                    tick={{ fill: '#6c798a', fontSize: 10, fontFamily: 'JetBrains Mono' }}
+                    axisLine={{ stroke: '#202832' }}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    type="category"
+                    dataKey="ip"
+                    width={106}
+                    tick={{ fill: '#9aa6b5', fontSize: 10, fontFamily: 'JetBrains Mono' }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip content={<SocChartTooltip />} />
+                  <Bar
+                    dataKey="attempts"
+                    name="Events"
+                    barSize={16}
+                    onClick={(_, index) => {
+                      const row = topSourceIps[index];
+                      if (row) {
+                        setIpFilter((prev) => (prev === row.ip ? null : row.ip));
                       }
-                      fillOpacity={!ipFilter || ipFilter === row.ip ? 0.9 : 0.3}
-                    />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-          <div className="mt-2 pt-2 border-t border-vg-border flex flex-wrap gap-2 text-[10px] font-mono text-vg-text-muted">
-            <span className="flex items-center gap-1">
-              <span className="w-2 h-2 bg-vg-critical" /> Critical linked
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="w-2 h-2 bg-vg-amber" /> External probe
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="w-2 h-2 bg-vg-emerald" /> Internal pivot
-            </span>
-          </div>
+                    }}
+                  >
+                    {topSourceIps.map((row) => (
+                      <Cell
+                        key={row.ip}
+                        cursor="pointer"
+                        fill={row.tag === 'External' ? '#f59e0b' : '#10b981'}
+                        fillOpacity={!ipFilter || ipFilter === row.ip ? 0.9 : 0.3}
+                      />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </Panel>
 
         <Panel
           className="xl:col-span-2"
-          title="Recent Security Events"
-          subtitle={`Showing ${filteredEvents.length} of ${scopedEvents.length} sampled normalized events`}
+          title="Recent Events"
+          subtitle={`${events.length} record(s)`}
           noPadding
           actions={
             <div className="flex flex-wrap items-center gap-2">
@@ -477,20 +425,24 @@ export function OverviewPage() {
                 <option value="low">Low</option>
               </Select>
               {(severityFilter !== 'all' || sourceFilter !== 'all' || ipFilter) && (
-                <Button variant="ghost" size="xs" onClick={clearEventFilters}>
+                <Button variant="ghost" size="xs" onClick={clearFilters}>
                   Reset
                 </Button>
               )}
             </div>
           }
         >
-          {filteredEvents.length === 0 ? (
+          {events.length === 0 ? (
             <div className="p-4">
               <EmptyState
-                title="No matching security events"
-                description="Try clearing the active severity, source type, IP, or global search filter."
-                actionLabel="Clear Filters"
-                onAction={clearEventFilters}
+                title="No matching events"
+                description="Upload security logs or clear active filters."
+                actionLabel={severityFilter !== 'all' || sourceFilter !== 'all' || ipFilter ? 'Clear Filters' : 'Upload Logs'}
+                onAction={
+                  severityFilter !== 'all' || sourceFilter !== 'all' || ipFilter
+                    ? clearFilters
+                    : () => navigate('/ingestion')
+                }
               />
             </div>
           ) : (
@@ -508,7 +460,7 @@ export function OverviewPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-vg-border text-[12px]">
-                  {filteredEvents.slice(0, 8).map((evt) => (
+                  {events.slice(0, 12).map((evt) => (
                     <tr
                       key={evt.id}
                       onClick={() => setSelectedEvent(evt)}
@@ -547,11 +499,10 @@ export function OverviewPage() {
         </Panel>
       </div>
 
-      {/* Event Detail Slide-Over Drawer */}
       <DetailDrawer
         open={selectedEvent !== null}
         onClose={() => setSelectedEvent(null)}
-        eyebrow="Normalized Event Evidence (Mock)"
+        eyebrow="Event Evidence"
         title={selectedEvent?.action ?? ''}
         subtitle={selectedEvent ? `${selectedEvent.id} · line ${selectedEvent.lineNumber}` : undefined}
       >
@@ -560,9 +511,6 @@ export function OverviewPage() {
             <div className="flex flex-wrap items-center gap-2">
               <SeverityBadge severity={selectedEvent.severity} />
               <StatusBadge status={selectedEvent.outcome} />
-              <span className="px-1.5 py-0.5 text-[10px] font-mono uppercase border border-vg-border bg-vg-void text-vg-text-secondary rounded-[2px]">
-                {selectedEvent.sourceType}
-              </span>
             </div>
 
             <div className="grid grid-cols-2 gap-3 text-[11px] font-mono">
@@ -585,7 +533,7 @@ export function OverviewPage() {
 
             <div>
               <div className="text-[10px] font-mono uppercase tracking-[0.1em] text-vg-text-muted mb-1.5">
-                Immutable Raw Log Line (Line #{selectedEvent.lineNumber})
+                Raw Log (Line #{selectedEvent.lineNumber})
               </div>
               <pre className="p-3 bg-[#050709] border border-vg-border-strong text-[11px] font-mono text-vg-emerald-bright whitespace-pre-wrap break-all rounded-[2px]">
                 {selectedEvent.rawMessage}
@@ -593,19 +541,21 @@ export function OverviewPage() {
             </div>
 
             <div className="flex flex-wrap gap-2 pt-2 border-t border-vg-border">
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  if (selectedEvent.srcIp) setIpFilter(selectedEvent.srcIp);
-                  setSelectedEvent(null);
-                }}
-              >
-                <Crosshair className="w-3.5 h-3.5" />
-                Pivot on Source IP
-              </Button>
+              {selectedEvent.srcIp && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    setIpFilter(selectedEvent.srcIp);
+                    setSelectedEvent(null);
+                  }}
+                >
+                  <Crosshair className="w-3.5 h-3.5" />
+                  Filter by IP
+                </Button>
+              )}
               <Button variant="secondary" size="sm" onClick={() => navigate('/timeline')}>
-                View in Timeline
+                View Timeline
               </Button>
             </div>
           </>

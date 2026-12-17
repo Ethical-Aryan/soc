@@ -22,12 +22,25 @@ _REDACTED_KEYS = {
 }
 
 
+def _redact_obj(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            k: ("[REDACTED]" if isinstance(k, str) and k.lower() in _REDACTED_KEYS else _redact_obj(v))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_obj(item) for item in value]
+    return value
+
+
 def _redact_sensitive_fields(
     _logger: Any, _method_name: str, event_dict: dict[str, Any]
 ) -> dict[str, Any]:
     for key in list(event_dict.keys()):
         if key.lower() in _REDACTED_KEYS:
             event_dict[key] = "[REDACTED]"
+        else:
+            event_dict[key] = _redact_obj(event_dict[key])
     return event_dict
 
 

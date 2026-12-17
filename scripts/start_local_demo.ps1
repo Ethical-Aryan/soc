@@ -7,7 +7,8 @@ $root = Split-Path -Parent $PSScriptRoot
 $backend = Join-Path $root "backend"
 $frontend = Join-Path $root "frontend"
 
-$jwtSecret = [System.Convert]::ToHexString((1..32 | ForEach-Object { Get-Random -Maximum 256 }))
+$pyExe = Join-Path $backend ".venv\Scripts\python.exe"
+$jwtSecret = & $pyExe -c "import secrets; print(secrets.token_hex(32))"
 
 if (-not $env:DATABASE_URL) {
     $demoDb = Join-Path $backend "storage\offline_demo.db"

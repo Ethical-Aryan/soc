@@ -76,19 +76,22 @@ def get_detections(
     severity: Severity | None = Query(default=None),
     detection_status: DetectionStatus | None = Query(default=None, alias="status"),
     rule_code: str | None = Query(default=None, max_length=48),
+    detection_source: str | None = Query(default=None, max_length=32),
     min_confidence: float | None = Query(default=None, ge=0.0, le=1.0),
     min_risk_score: float | None = Query(default=None, ge=0.0, le=100.0),
     search: str | None = Query(default=None, max_length=128),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> PaginatedResponse[DetectionSummaryRead]:
     items, total = list_detections(
         db,
+        workspace_id=current_user.workspace_id,
         page=page,
         page_size=page_size,
         severity=severity.value if severity else None,
         status=detection_status.value if detection_status else None,
         rule_code=rule_code,
+        detection_source=detection_source,
         min_confidence=min_confidence,
         min_risk_score=min_risk_score,
         search=search,
@@ -110,9 +113,9 @@ def get_detections(
 def get_detection(
     detection_id: str,
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> DetectionDetailRead:
-    return get_detection_detail(db, detection_id)
+    return get_detection_detail(db, detection_id, workspace_id=current_user.workspace_id)
 
 
 @router.patch(

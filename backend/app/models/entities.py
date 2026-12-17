@@ -61,6 +61,7 @@ class User(Base, TimestampMixin):
         default=UserRole.ANALYST.value,
         nullable=False,
     )
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default", index=True, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     failed_login_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -79,9 +80,11 @@ class LogFile(Base):
     __tablename__ = "log_files"
     __table_args__ = (
         Index("ix_log_files_status_uploaded", "status", "uploaded_at"),
+        UniqueConstraint("workspace_id", "sha256_hash", name="uq_log_files_ws_sha256"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default", index=True, nullable=False)
     uploaded_by_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -94,7 +97,7 @@ class LogFile(Base):
     format_detected: Mapped[str] = mapped_column(String(128), default="unknown", nullable=False)
     mime_type: Mapped[str] = mapped_column(String(128), default="text/plain", nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    sha256_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    sha256_hash: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     status: Mapped[str] = mapped_column(
         _str_enum(LogFileStatus, "log_file_status"),
         default=LogFileStatus.UPLOADED.value,
@@ -138,6 +141,7 @@ class SecurityEvent(Base):
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default", index=True, nullable=False)
     event_id: Mapped[str] = mapped_column(String(40), unique=True, index=True, nullable=False)
     log_file_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("log_files.id", ondelete="CASCADE"), nullable=False
@@ -240,16 +244,22 @@ class DetectionRule(Base, TimestampMixin):
 
 
 class Detection(Base, TimestampMixin):
-    """Explainable detection alert emitted by the pure-Python rule engine."""
+    """Explainable detection alert emitted by the pure-Python rule engine or ML anomaly detector."""
 
     __tablename__ = "detections"
     __table_args__ = (
         Index("ix_detections_status_severity", "status", "severity"),
         Index("ix_detections_risk_detected", "risk_score", "detected_at"),
+        UniqueConstraint("workspace_id", "dedupe_key", name="uq_detections_ws_dedupe"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default", index=True, nullable=False)
     detection_id: Mapped[str] = mapped_column(String(40), unique=True, index=True, nullable=False)
+    detection_source: Mapped[str] = mapped_column(
+        String(32), default="deterministic", index=True, nullable=False
+    )
+    anomaly_score: Mapped[Decimal | None] = mapped_column(Numeric(6, 4), nullable=True)
     rule_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("detection_rules.id", ondelete="SET NULL"), nullable=True
     )
@@ -293,7 +303,7 @@ class Detection(Base, TimestampMixin):
     evidence_event_ids: Mapped[list[str]] = mapped_column(
         JSONB_COMPAT, default=list, nullable=False
     )
-    dedupe_key: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    dedupe_key: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     analyst_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     triaged_by_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -363,9 +373,11 @@ class Incident(Base, TimestampMixin):
     __tablename__ = "incidents"
     __table_args__ = (
         Index("ix_incidents_status_severity", "status", "severity"),
+        UniqueConstraint("workspace_id", "reconstruction_fingerprint", name="uq_incidents_ws_fingerprint"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default", index=True, nullable=False)
     incident_code: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     summary: Mapped[str] = mapped_column(Text, nullable=False)
@@ -404,7 +416,7 @@ class Incident(Base, TimestampMixin):
         JSONB_COMPAT, default=dict, nullable=False
     )
     reconstruction_fingerprint: Mapped[str | None] = mapped_column(
-        String(64), unique=True, index=True, nullable=True
+        String(64), index=True, nullable=True
     )
     first_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), index=True, nullable=False
@@ -427,6 +439,34 @@ class Incident(Base, TimestampMixin):
     )
     reports: Mapped[list["InvestigationReport"]] = relationship(back_populates="incident")
     evidence_records: Mapped[list["EvidenceRecord"]] = relationship(back_populates="incident")
+    notes_list: Mapped[list["IncidentNote"]] = relationship(
+        back_populates="incident",
+        cascade="all, delete-orphan",
+        order_by="IncidentNote.created_at.desc()",
+    )
+
+
+class IncidentNote(Base):
+    """Persisted analyst investigation notes linked to a reconstructed incident."""
+
+    __tablename__ = "incident_notes"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    incident_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default", index=True, nullable=False)
+    author_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    author_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    author_role: Mapped[str] = mapped_column(String(32), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+    incident: Mapped[Incident] = relationship(back_populates="notes_list")
 
 
 class IncidentEvent(Base):
@@ -511,6 +551,7 @@ class InvestigationReport(Base):
     __tablename__ = "investigation_reports"
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default", index=True, nullable=False)
     report_code: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
     incident_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("incidents.id", ondelete="SET NULL"), nullable=True
@@ -549,6 +590,7 @@ class EvidenceRecord(Base):
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default", index=True, nullable=False)
     log_file_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("log_files.id", ondelete="SET NULL"), nullable=True
     )
@@ -583,6 +625,7 @@ class AuditLog(Base):
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default", index=True, nullable=False)
     actor_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -604,3 +647,16 @@ class AuditLog(Base):
     )
 
     actor: Mapped[User | None] = relationship(back_populates="audit_logs")
+
+
+class RevokedToken(Base):
+    """Persisted JWT jti revocation denylist for explicit logout."""
+
+    __tablename__ = "revoked_tokens"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    jti: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )

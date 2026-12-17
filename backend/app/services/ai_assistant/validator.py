@@ -1,23 +1,28 @@
-"""Post-generation structured output validator blocking fabricated citations."""
+"""Post-generation structured output validator blocking fabricated citations & ungrounded IPs."""
 
 from app.services.ai_assistant.contracts import (
     AssistantCitation,
     ModelDraftOutput,
     RetrievedContext,
 )
+from app.services.ai_assistant.sanitizer import extract_ipv4_addresses, sanitize_model_prose
 
 
 def validate_and_ground_draft(
     draft: ModelDraftOutput,
     ctx: RetrievedContext,
 ) -> tuple[ModelDraftOutput, list[AssistantCitation], int, list[str]]:
-    """Verify every cited event_id exists in retrieved PostgreSQL records.
-
-    Strips hallucinated event IDs, enforces insufficient-evidence honesty when zero
-    events were retrieved, and attaches explicit security warnings for any detected
-    prompt-injection payloads inside raw logs.
-    """
+    """Verify every cited event_id, rule_code, and IP mention against retrieved PostgreSQL records."""
     evidence_by_id = {ev.event_id: ev for ev in ctx.events}
+    known_ips: set[str] = set()
+    for ev in ctx.events:
+        if ev.source_ip:
+            known_ips.add(ev.source_ip)
+        if ev.destination_ip:
+            known_ips.add(ev.destination_ip)
+        known_ips.update(extract_ipv4_addresses(ev.raw_log))
+    known_rule_codes = {d["rule_code"] for d in ctx.detections}
+
     verified_citations: list[AssistantCitation] = []
     rejected_count = 0
     seen: set[str] = set()
@@ -57,8 +62,37 @@ def validate_and_ground_draft(
         if note not in uncertainty:
             uncertainty.append(note)
 
+    # Sanitize and ground narrative fields + verify rule codes & IP addresses
+    summary, sum_flagged = sanitize_model_prose(draft.answer_summary, max_len=1500)
+    findings: list[str] = []
+    prose_flagged = sum_flagged
+    for f in draft.key_findings:
+        sf, fl = sanitize_model_prose(f, max_len=500)
+        prose_flagged = prose_flagged or fl
+        if sf:
+            findings.append(sf)
+
+    next_steps: list[str] = []
+    for s in draft.suggested_next_steps:
+        ss, fl = sanitize_model_prose(s, max_len=400)
+        prose_flagged = prose_flagged or fl
+        if ss:
+            next_steps.append(ss)
+
+    grounded_rules = [
+        r for r in draft.rule_explanations if not known_rule_codes or r.rule_code in known_rule_codes
+    ]
+
+    narrative_ips = extract_ipv4_addresses(
+        " ".join([summary, *findings, *next_steps])
+    )
+    ungrounded_ips = sorted(narrative_ips - known_ips)
+    if ungrounded_ips:
+        uncertainty.append(
+            f"Guardrail flagged unverified IP address(es) in model narrative not present in retrieved evidence: {', '.join(ungrounded_ips[:5])}."
+        )
+
     confidence = draft.confidence_assessment
-    summary = draft.answer_summary
     if not ctx.events:
         confidence = "insufficient_evidence"
         summary = (
@@ -73,14 +107,18 @@ def validate_and_ground_draft(
             "Potential indirect prompt-injection text detected inside uploaded raw log(s): "
             f"{', '.join(ctx.injection_flags)}. Untrusted instructions were isolated and ignored."
         )
+    if prose_flagged:
+        warnings.append(
+            "Guardrail detected imperative/verdict-manipulation phrasing in model narrative; VAULTGUARD AI remains strictly read-only."
+        )
 
     grounded = ModelDraftOutput(
         answer_summary=summary,
         confidence_assessment=confidence,
-        key_findings=draft.key_findings if ctx.events else [],
-        rule_explanations=draft.rule_explanations,
+        key_findings=findings if ctx.events else [],
+        rule_explanations=grounded_rules,
         cited_event_ids=[c.event_id for c in verified_citations],
-        suggested_next_steps=draft.suggested_next_steps,
+        suggested_next_steps=next_steps,
         missing_information=missing,
         uncertainty_notes=uncertainty,
     )

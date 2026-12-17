@@ -7,7 +7,7 @@ from app.api.dependencies import get_current_user
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.models.entities import User
-from app.services.ai_assistant.assistant_service import answer_analyst_question
+from app.services.ai_assistant.assistant_service import answer_analyst_question_async
 from app.services.ai_assistant.contracts import (
     AskAssistantRequest,
     AssistantAnswerResponse,
@@ -42,14 +42,14 @@ def assistant_status(
     response_model=AssistantAnswerResponse,
     summary="Ask a forensic question grounded strictly in retrieved PostgreSQL evidence",
 )
-def ask_assistant(
+async def ask_assistant(
     payload: AskAssistantRequest,
     request: Request,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
     current_user: User = Depends(get_current_user),
 ) -> AssistantAnswerResponse:
-    return answer_analyst_question(
+    return await answer_analyst_question_async(
         db,
         payload=payload,
         actor=current_user,

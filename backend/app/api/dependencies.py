@@ -5,13 +5,14 @@ from uuid import UUID
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AuthenticationError, AuthorizationError
 from app.core.security import decode_access_token
 from app.db.session import get_db
-from app.models.entities import User
+from app.models.entities import RevokedToken, User
 from app.models.enums import AuditOutcome, UserRole
 from app.services.audit_service import write_audit_log
 
@@ -19,15 +20,22 @@ bearer_scheme = HTTPBearer(auto_error=False, description="JWT access token from 
 
 
 def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> User:
-    """Validate Authorization Bearer JWT and resolve active User row."""
+    """Validate Authorization Bearer JWT, check revocation list, and resolve active User row."""
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise AuthenticationError("Authentication credentials were not provided.")
 
     payload = decode_access_token(credentials.credentials, settings)
+    jti = str(payload.get("jti", ""))
+    if jti and db.scalar(select(RevokedToken.id).where(RevokedToken.jti == jti)) is not None:
+        raise AuthenticationError("Access token has been revoked.")
+
+    request.state.token_jti = jti
+    request.state.token_exp = payload.get("exp")
     try:
         user_id = UUID(str(payload["sub"]))
     except (ValueError, KeyError) as exc:
@@ -55,6 +63,7 @@ def require_roles(*allowed_roles: UserRole) -> Callable[..., User]:
                 resource_type="endpoint",
                 resource_id=request.url.path,
                 actor_id=current_user.id,
+                workspace_id=current_user.workspace_id,
                 outcome=AuditOutcome.DENIED,
                 request_id=getattr(request.state, "request_id", "unknown"),
                 method=request.method,

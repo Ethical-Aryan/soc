@@ -350,82 +350,117 @@ def reconstruct_incidents(
                 explanation=f"Both events support detection {det.rule_code} ({det.detection_id}).",
             )
 
-    # 2. Pairwise window correlation over session_id, source_ip, username, hostname, and IP pivot
-    for i, a in enumerate(candidate_events):
-        sess_a = _extract_session_id(a)
-        for j in range(i + 1, len(candidate_events)):
-            b = candidate_events[j]
-            delta = (b.timestamp - a.timestamp).total_seconds()
-            if delta > cfg.correlation_window_seconds:
-                break
-            far_gap = delta > cfg.uncertainty_time_gap_seconds
-            sess_b = _extract_session_id(b)
+    # 2. Sliding-window hash-indexed correlation over session_id, IP pivot, source_ip, username, hostname
+    # Avoids O(N^2) pairwise scans on dense event bursts while preserving connected components.
+    from collections import deque as _deque
 
-            if sess_a and sess_b and sess_a == sess_b:
+    win_sec = cfg.correlation_window_seconds
+    by_session: dict[str, _deque[EventRecord]] = defaultdict(_deque)
+    by_dst_ip: dict[str, _deque[EventRecord]] = defaultdict(_deque)
+    by_src_ip: dict[str, _deque[EventRecord]] = defaultdict(_deque)
+    by_user: dict[str, _deque[EventRecord]] = defaultdict(_deque)
+    by_host_det: dict[str, _deque[EventRecord]] = defaultdict(_deque)
+    _max_bucket_links = 16
+
+    def _prune(dq: _deque[EventRecord], cur_ts: datetime) -> None:
+        while dq and (cur_ts - dq[0].timestamp).total_seconds() > win_sec:
+            dq.popleft()
+
+    for b in candidate_events:
+        sess_b = _extract_session_id(b)
+        if sess_b:
+            dq = by_session[sess_b]
+            _prune(dq, b.timestamp)
+            for a in list(dq)[-_max_bucket_links:]:
                 add_edge(
                     a,
                     b,
                     "same_session",
-                    sess_a,
+                    sess_b,
                     confidence=0.96,
                     uncertain=False,
-                    explanation=f"Linked by identical session identifier '{sess_a}'.",
+                    explanation=f"Linked by identical session identifier '{sess_b}'.",
                 )
-            elif a.destination_ip and b.source_ip and a.destination_ip == b.source_ip and a.source_ip != b.source_ip:
-                add_edge(
-                    a,
-                    b,
-                    "ip_pivot",
-                    a.destination_ip,
-                    confidence=0.72 if not far_gap else 0.52,
-                    uncertain=True,
-                    explanation=(
-                        f"Pivot hypothesis: {a.event_id} targeted {a.destination_ip}, "
-                        f"which initiated {b.event_id} {int(delta)}s later without shared session ID."
-                    ),
-                )
-            elif a.source_ip and b.source_ip and a.source_ip == b.source_ip:
+            dq.append(b)
+
+        if b.source_ip:
+            dq_piv = by_dst_ip[b.source_ip]
+            _prune(dq_piv, b.timestamp)
+            for a in list(dq_piv)[-_max_bucket_links:]:
+                if a.source_ip != b.source_ip:
+                    delta = (b.timestamp - a.timestamp).total_seconds()
+                    far_gap = delta > cfg.uncertainty_time_gap_seconds
+                    add_edge(
+                        a,
+                        b,
+                        "ip_pivot",
+                        b.source_ip,
+                        confidence=0.72 if not far_gap else 0.52,
+                        uncertain=True,
+                        explanation=(
+                            f"Pivot hypothesis: {a.event_id} targeted {a.destination_ip}, "
+                            f"which initiated {b.event_id} {int(delta)}s later without shared session ID."
+                        ),
+                    )
+
+            dq_src = by_src_ip[b.source_ip]
+            _prune(dq_src, b.timestamp)
+            for a in list(dq_src)[-_max_bucket_links:]:
+                delta = (b.timestamp - a.timestamp).total_seconds()
+                far_gap = delta > cfg.uncertainty_time_gap_seconds
                 add_edge(
                     a,
                     b,
                     "same_source_ip",
-                    a.source_ip,
+                    b.source_ip,
                     confidence=0.82 if not far_gap else 0.62,
                     uncertain=far_gap,
-                    explanation=f"Shared source IP {a.source_ip} within {int(delta)}s.",
+                    explanation=f"Shared source IP {b.source_ip} within {int(delta)}s.",
                 )
-            elif (
-                a.username
-                and b.username
-                and a.username == b.username
-                and a.username not in cfg.generic_usernames
-            ):
+            dq_src.append(b)
+
+        if b.destination_ip:
+            dq_dst = by_dst_ip[b.destination_ip]
+            _prune(dq_dst, b.timestamp)
+            dq_dst.append(b)
+
+        if b.username and b.username not in cfg.generic_usernames:
+            dq_u = by_user[b.username]
+            _prune(dq_u, b.timestamp)
+            for a in list(dq_u)[-_max_bucket_links:]:
+                delta = (b.timestamp - a.timestamp).total_seconds()
+                far_gap = delta > cfg.uncertainty_time_gap_seconds
                 same_host = bool(a.hostname and b.hostname and a.hostname == b.hostname)
                 add_edge(
                     a,
                     b,
                     "same_username",
-                    a.username,
+                    b.username,
                     confidence=0.76 if (same_host and not far_gap) else 0.55,
                     uncertain=not same_host or far_gap,
                     explanation=(
-                        f"Shared account '{a.username}'"
+                        f"Shared account '{b.username}'"
                         + (" on same host" if same_host else " across different hosts (no shared session ID)")
                         + f" within {int(delta)}s."
                     ),
                 )
-            elif a.hostname and b.hostname and a.hostname == b.hostname and (
-                bool(dets_by_event.get(a.db_id)) and bool(dets_by_event.get(b.db_id))
-            ):
+            dq_u.append(b)
+
+        if b.hostname and dets_by_event.get(b.db_id):
+            dq_h = by_host_det[b.hostname]
+            _prune(dq_h, b.timestamp)
+            for a in list(dq_h)[-_max_bucket_links:]:
+                delta = (b.timestamp - a.timestamp).total_seconds()
                 add_edge(
                     a,
                     b,
                     "same_hostname",
-                    a.hostname,
+                    b.hostname,
                     confidence=0.58,
                     uncertain=True,
-                    explanation=f"Two detection-backed events occurred on host '{a.hostname}' within {int(delta)}s (no shared IP/user).",
+                    explanation=f"Two detection-backed events occurred on host '{b.hostname}' within {int(delta)}s (no shared IP/user).",
                 )
+            dq_h.append(b)
 
     # Group connected components
     clusters: dict[str, list[EventRecord]] = defaultdict(list)

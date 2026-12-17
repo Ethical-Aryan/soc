@@ -30,7 +30,10 @@ export interface BackendUser {
   username: string;
   full_name: string;
   role: string;
+  workspace_id?: string;
   is_active: boolean;
+  last_login_at?: string | null;
+  created_at?: string;
 }
 
 export interface BackendTokenResponse {
@@ -182,9 +185,225 @@ export function registerBackend(params: {
   username: string;
   full_name: string;
   password: string;
+  workspace_id?: string;
 }): Promise<BackendUser> {
   return requestJson<BackendUser>('/auth/register', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+}
+
+export function logoutBackend(token: string): Promise<{ status: string }> {
+  return requestJson<{ status: string }>('/auth/logout', { method: 'POST', token });
+}
+
+export interface BackendSecurityEvent {
+  id: string;
+  event_id: string;
+  log_file_id: string;
+  line_number: number;
+  timestamp: string;
+  source_ip: string | null;
+  destination_ip: string | null;
+  username: string | null;
+  hostname: string | null;
+  event_type: string;
+  action: string;
+  status: string;
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  raw_log: string;
+  source_file: string;
+  source_type: 'server' | 'auth' | 'network' | 'auto';
+  missing_fields: string[];
+  event_hash: string;
+  protocol?: string | null;
+  source_port?: number | null;
+  destination_port?: number | null;
+  process_name?: string | null;
+}
+
+export interface BackendDashboardStats {
+  total_events_analyzed: number;
+  total_log_files: number;
+  active_incidents: number;
+  critical_alerts: number;
+  high_risk_entities: number;
+  severity_distribution: Array<{ severity: 'critical' | 'high' | 'medium' | 'low'; count: number }>;
+  source_type_distribution: Record<string, number>;
+  top_source_ips: Array<{ src_ip: string; count: number }>;
+  recent_events: BackendSecurityEvent[];
+}
+
+export function fetchDashboardStats(token: string): Promise<BackendDashboardStats> {
+  return requestJson<BackendDashboardStats>('/dashboard/stats', { token });
+}
+
+export function listBackendEvents(
+  token: string,
+  params: {
+    page?: number;
+    page_size?: number;
+    severity?: string;
+    source_type?: string;
+    src_ip?: string;
+    search?: string;
+  } = {},
+): Promise<Paginated<BackendSecurityEvent>> {
+  const qs = new URLSearchParams();
+  qs.set('page', String(params.page ?? 1));
+  qs.set('page_size', String(params.page_size ?? 25));
+  if (params.severity && params.severity !== 'all') qs.set('severity', params.severity);
+  if (params.source_type && params.source_type !== 'all') qs.set('source_type', params.source_type);
+  if (params.src_ip) qs.set('src_ip', params.src_ip);
+  if (params.search?.trim()) qs.set('search', params.search.trim());
+  return requestJson<Paginated<BackendSecurityEvent>>(`/events?${qs.toString()}`, { token });
+}
+
+export interface BackendDetectionRule {
+  rule_id: string;
+  name: string;
+  description: string;
+  mitre_tactic: string;
+  mitre_technique: string;
+  default_severity: 'low' | 'medium' | 'high' | 'critical';
+}
+
+export interface BackendDetectionDecision {
+  id: string;
+  analyst_id: string | null;
+  previous_status: string;
+  new_status: string;
+  rationale: string;
+  decided_at: string;
+}
+
+export interface BackendDetectionSummary {
+  id: string;
+  detection_id: string;
+  detection_source: 'deterministic' | 'ml_isolation_forest' | string;
+  anomaly_score: string | number | null;
+  rule_code: string;
+  rule_name: string;
+  mitre_tactic: string;
+  mitre_technique: string;
+  title: string;
+  explanation: string;
+  recommended_steps: string[];
+  detected_at: string;
+  window_start: string;
+  window_end: string;
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  confidence: string | number;
+  risk_score: string | number;
+  risk_breakdown: Record<string, unknown>;
+  status: 'new' | 'under_investigation' | 'confirmed' | 'benign' | 'false_positive' | 'suppressed';
+  is_weak_indicator: boolean;
+  correlation_usernames: string[];
+  correlation_source_ips: string[];
+  correlation_hostnames: string[];
+  event_count: number;
+  evidence_event_ids: string[];
+  analyst_note: string | null;
+  triaged_by_id: string | null;
+  triaged_at: string | null;
+  created_at: string;
+}
+
+export interface BackendDetectionDetail extends BackendDetectionSummary {
+  evidence_events: Array<{ role: string; event: BackendSecurityEvent }>;
+  decisions: BackendDetectionDecision[];
+}
+
+export interface BackendMlModelInfo {
+  model_version: string;
+  algorithm: string;
+  training_policy: string;
+  training_samples: number;
+  contamination: number;
+  feature_names: string[];
+  trained_at: string;
+}
+
+export function listBackendRules(token: string): Promise<BackendDetectionRule[]> {
+  return requestJson<BackendDetectionRule[]>('/detections/rules', { token });
+}
+
+export function runBackendDetections(token: string): Promise<{
+  events_scanned: number;
+  new_detections: number;
+  skipped_duplicates: number;
+  detections: BackendDetectionSummary[];
+}> {
+  return requestJson('/detections/run', {
+    method: 'POST',
+    token,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+}
+
+export function listBackendDetections(
+  token: string,
+  params: {
+    page?: number;
+    page_size?: number;
+    severity?: string;
+    status?: string;
+    detection_source?: string;
+    search?: string;
+  } = {},
+): Promise<Paginated<BackendDetectionSummary>> {
+  const qs = new URLSearchParams();
+  qs.set('page', String(params.page ?? 1));
+  qs.set('page_size', String(params.page_size ?? 50));
+  if (params.severity && params.severity !== 'all') qs.set('severity', params.severity);
+  if (params.status && params.status !== 'all') qs.set('status', params.status);
+  if (params.detection_source && params.detection_source !== 'all') {
+    qs.set('detection_source', params.detection_source);
+  }
+  if (params.search?.trim()) qs.set('search', params.search.trim());
+  return requestJson<Paginated<BackendDetectionSummary>>(`/detections?${qs.toString()}`, { token });
+}
+
+export function getBackendDetectionDetail(
+  token: string,
+  detectionId: string,
+): Promise<BackendDetectionDetail> {
+  return requestJson<BackendDetectionDetail>(`/detections/${detectionId}`, { token });
+}
+
+export function triageBackendDetection(
+  token: string,
+  detectionId: string,
+  payload: { status: BackendDetectionSummary['status']; rationale: string },
+): Promise<BackendDetectionDetail> {
+  return requestJson<BackendDetectionDetail>(`/detections/${detectionId}/status`, {
+    method: 'PATCH',
+    token,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchMlModelInfo(token: string): Promise<BackendMlModelInfo> {
+  return requestJson<BackendMlModelInfo>('/ml/model-info', { token });
+}
+
+export function runBackendMlAnomalies(
+  token: string,
+  params: { window_seconds?: number; anomaly_threshold?: number } = {},
+): Promise<{
+  events_scanned: number;
+  windows_evaluated: number;
+  new_anomalies: number;
+  skipped_duplicates: number;
+  model_version: string;
+  anomalies: BackendDetectionSummary[];
+}> {
+  return requestJson('/ml/anomalies/run', {
+    method: 'POST',
+    token,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
   });
@@ -283,12 +502,189 @@ export interface BackendIncidentBrief {
   id: string;
   incident_code: string;
   title: string;
+  summary: string;
   severity: 'low' | 'medium' | 'high' | 'critical';
+  status: 'open' | 'investigating' | 'contained' | 'resolved';
+  confidence_score: string | number;
+  mitre_tactics: string[];
   observed_stages: string[];
+  primary_src_ip: string | null;
+  affected_hosts: string[];
+  affected_users: string[];
+  affected_resources: string[];
+  missing_evidence: string[];
+  uncertain_links_count: number;
+  first_seen_at: string;
+  last_seen_at: string;
+  dwell_time_seconds: number;
+  created_at: string;
 }
 
-export function listBackendIncidents(token: string): Promise<Paginated<BackendIncidentBrief>> {
-  return requestJson<Paginated<BackendIncidentBrief>>('/incidents?page=1&page_size=50', { token });
+export interface BackendIncidentNote {
+  id: string;
+  incident_id: string;
+  author_id: string | null;
+  author_name: string;
+  author_role: string;
+  content: string;
+  created_at: string;
+}
+
+export interface BackendIncidentDetail extends BackendIncidentBrief {
+  linked_events: Array<{
+    id: string;
+    role_in_incident: string;
+    sequence_order: number;
+    event: BackendSecurityEvent;
+  }>;
+  notes: BackendIncidentNote[];
+}
+
+export function listBackendIncidents(
+  token: string,
+  params: { status?: string; severity?: string; search?: string } = {},
+): Promise<Paginated<BackendIncidentBrief>> {
+  const qs = new URLSearchParams({ page: '1', page_size: '50' });
+  if (params.status && params.status !== 'all') qs.set('status', params.status);
+  if (params.severity && params.severity !== 'all') qs.set('severity', params.severity);
+  if (params.search?.trim()) qs.set('search', params.search.trim());
+  return requestJson<Paginated<BackendIncidentBrief>>(`/incidents?${qs.toString()}`, { token });
+}
+
+export function getBackendIncidentDetail(
+  token: string,
+  incidentId: string,
+): Promise<BackendIncidentDetail> {
+  return requestJson<BackendIncidentDetail>(`/incidents/${incidentId}`, { token });
+}
+
+export function updateBackendIncidentStatus(
+  token: string,
+  incidentId: string,
+  status: BackendIncidentBrief['status'],
+): Promise<BackendIncidentDetail> {
+  return requestJson<BackendIncidentDetail>(`/incidents/${incidentId}/status`, {
+    method: 'PATCH',
+    token,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status }),
+  });
+}
+
+export function addBackendIncidentNote(
+  token: string,
+  incidentId: string,
+  content: string,
+): Promise<BackendIncidentNote> {
+  return requestJson<BackendIncidentNote>(`/incidents/${incidentId}/notes`, {
+    method: 'POST',
+    token,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content }),
+  });
+}
+
+export interface BackendVaultAsset {
+  id: string;
+  hostname: string;
+  ip_address: string | null;
+  zone: string;
+  role: string;
+  status: 'compromised' | 'isolated' | 'degraded' | 'healthy';
+  risk_score: number;
+  evidence_events: number;
+  last_seen: string | null;
+  integrity_hash: string;
+  expected_hash: string;
+  integrity_verified: boolean;
+}
+
+export interface BackendVaultOverview {
+  assets: BackendVaultAsset[];
+  total_evidence_files: number;
+  verified_files: number;
+  hash_mismatches: number;
+  custody_entries_count: number;
+}
+
+export interface BackendEvidenceRecord {
+  id: string;
+  log_file_id: string | null;
+  incident_id: string | null;
+  actor_id: string | null;
+  action: string;
+  integrity_hash: string;
+  details: Record<string, unknown>;
+  ip_address: string | null;
+  occurred_at: string;
+}
+
+export interface BackendAuditLog {
+  id: string;
+  actor_id: string | null;
+  action: string;
+  resource_type: string;
+  resource_id: string | null;
+  outcome: 'success' | 'denied' | 'error';
+  request_id: string;
+  method: string | null;
+  path: string | null;
+  status_code: number | null;
+  ip_address: string | null;
+  details: Record<string, unknown>;
+  occurred_at: string;
+}
+
+export function fetchVaultOverview(token: string): Promise<BackendVaultOverview> {
+  return requestJson<BackendVaultOverview>('/vault/overview', { token });
+}
+
+export function fetchVaultCustody(token: string): Promise<Paginated<BackendEvidenceRecord>> {
+  return requestJson<Paginated<BackendEvidenceRecord>>('/vault/custody?page=1&page_size=50', { token });
+}
+
+export function listAdminUsers(token: string): Promise<BackendUser[]> {
+  return requestJson<BackendUser[]>('/admin/users', { token });
+}
+
+export function createAdminUser(
+  token: string,
+  payload: {
+    email: string;
+    username: string;
+    full_name: string;
+    password: string;
+    role: string;
+  },
+): Promise<BackendUser> {
+  return requestJson<BackendUser>('/admin/users', {
+    method: 'POST',
+    token,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateAdminUser(
+  token: string,
+  userId: string,
+  payload: { role?: string; is_active?: boolean },
+): Promise<BackendUser> {
+  return requestJson<BackendUser>(`/admin/users/${userId}`, {
+    method: 'PATCH',
+    token,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function listBackendAuditLogs(
+  token: string,
+  outcome?: string,
+): Promise<Paginated<BackendAuditLog>> {
+  const qs = new URLSearchParams({ page: '1', page_size: '50' });
+  if (outcome && outcome !== 'all') qs.set('outcome', outcome);
+  return requestJson<Paginated<BackendAuditLog>>(`/audit?${qs.toString()}`, { token });
 }
 
 export function getBackendIncidentTimeline(

@@ -1,0 +1,80 @@
+name: VAULTGUARD CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify clean production dependency boot (without [dev])
+        run: |
+          python -m venv /tmp/prod_venv
+          /tmp/prod_venv/bin/pip install --upgrade pip
+          /tmp/prod_venv/bin/pip install .
+          /tmp/prod_venv/bin/python -c "from app.main import app; print('CLEAN_BOOT_OK')"
+      - name: Install dev dependencies and run pytest
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          pytest -v --cov=app
+
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: vaultguard
+          POSTGRES_PASSWORD: ci_postgres_password_123
+          POSTGRES_DB: vaultguard_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies and verify PostgreSQL 16 Alembic migrations
+        env:
+          TEST_POSTGRES_URL: postgresql+psycopg://vaultguard:ci_postgres_password_123@localhost:5432/vaultguard_ci
+        run: |
+          pip install --upgrade pip
+          pip install -e ".[dev]"
+          pytest -v tests/integration/db/test_postgres_migrations.py
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: TypeScript & Vite production build
+        run: npm run build
+      - name: Run unit tests
+        run: npm test

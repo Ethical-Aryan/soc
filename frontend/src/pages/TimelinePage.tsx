@@ -5,8 +5,6 @@ import {
   ChevronDown,
   ChevronUp,
   Link2,
-  Pin,
-  Plus,
   RefreshCw,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -18,18 +16,16 @@ import {
   type BackendIncidentBrief,
   type BackendIncidentTimeline,
 } from '@/api/client';
-import { EmptyState, ModalDialog } from '@/components/feedback/Feedback';
+import { EmptyState, TableSkeleton } from '@/components/feedback/Feedback';
 import {
   Button,
-  Input,
   PageHeader,
   Panel,
   Select,
   SeverityBadge,
-  Textarea,
 } from '@/components/ui/Primitives';
 import { useVaultStore } from '@/services/useVaultStore';
-import type { KillChainPhase, Severity } from '@/types/forensics';
+import type { Severity } from '@/types/forensics';
 import { cn } from '@/utils/cn';
 import { formatUtcTimestamp } from '@/utils/format';
 
@@ -55,8 +51,6 @@ interface UnifiedTimelineEntry {
   note: string | null;
   missingFields: string[];
   relatedIds: string[];
-  isPinned?: boolean;
-  isMock?: boolean;
 }
 
 const EPISTEMIC_META: Record<EpistemicClass, { label: string; style: string; dot: string }> = {
@@ -77,32 +71,11 @@ const EPISTEMIC_META: Record<EpistemicClass, { label: string; style: string; dot
   },
 };
 
-const MOCK_PHASES: KillChainPhase[] = [
-  'Reconnaissance',
-  'Initial Access',
-  'Credential Access',
-  'Execution',
-  'Privilege Escalation',
-  'Lateral Movement',
-  'Collection',
-  'Exfiltration',
-];
-
 export function TimelinePage() {
   const [searchParams] = useSearchParams();
-  const sessionMode = useVaultStore((s) => s.sessionMode);
   const apiToken = useVaultStore((s) => s.apiToken);
-  const mockIncidents = useVaultStore((s) => s.incidents);
-  const mockTimeline = useVaultStore((s) => s.timeline);
-  const currentUser = useVaultStore((s) => s.currentUser);
-  const togglePin = useVaultStore((s) => s.togglePinTimeline);
-  const addTimelineNote = useVaultStore((s) => s.addTimelineNote);
+  const refreshTick = useVaultStore((s) => s.refreshTick);
   const pushToast = useVaultStore((s) => s.pushToast);
-
-  const isLive = sessionMode === 'live' && Boolean(apiToken);
-  const [incidentId, setIncidentId] = useState(
-    searchParams.get('incident') ?? mockIncidents[0]?.id ?? 'inc-01',
-  );
 
   // Filters (extra strips collapsed by default for immediate timeline focus)
   const [showFilters, setShowFilters] = useState(false);
@@ -112,13 +85,6 @@ export function TimelinePage() {
   const [stageFilter, setStageFilter] = useState('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
-
-  // Mock Add Analyst Note modal
-  const [modalOpen, setModalOpen] = useState(false);
-  const [notePhase, setNotePhase] = useState<KillChainPhase>('Collection');
-  const [noteSeverity, setNoteSeverity] = useState<Severity>('medium');
-  const [noteTitle, setNoteTitle] = useState('');
-  const [noteBody, setNoteBody] = useState('');
 
   // Live API reconstruction state
   const [liveError, setLiveError] = useState<string | null>(null);
@@ -143,7 +109,7 @@ export function TimelinePage() {
   }, []);
 
   useEffect(() => {
-    if (!isLive || !apiToken) {
+    if (!apiToken) {
       setLiveIncidents([]);
       setLiveTimeline(null);
       setLiveIncidentId('');
@@ -162,18 +128,20 @@ export function TimelinePage() {
         if (target) {
           await loadLiveIncident(apiToken, target);
         } else {
+          setLiveTimeline(null);
+          setLiveIncidentId('');
           setLiveBusy(false);
         }
       })
       .catch((err) => {
         if (cancelled) return;
-        setLiveError(err instanceof Error ? err.message : 'Failed to load live incidents.');
+        setLiveError(err instanceof Error ? err.message : 'Failed to load incidents.');
         setLiveBusy(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [isLive, apiToken, searchParams, loadLiveIncident]);
+  }, [apiToken, refreshTick, searchParams, loadLiveIncident]);
 
   const handleRunReconstruction = async () => {
     if (!apiToken) return;
@@ -198,106 +166,47 @@ export function TimelinePage() {
     }
   };
 
-  // Build unified entries strictly separated by sessionMode
-  const mockIncident = mockIncidents.find((i) => i.id === incidentId) ?? mockIncidents[0];
   const { entries, observedStages, missingEvidence, correlations, headerTitle, dwellSec } =
     useMemo(() => {
-      if (isLive) {
-        if (!liveTimeline) {
-          return {
-            entries: [] as UnifiedTimelineEntry[],
-            observedStages: [] as string[],
-            missingEvidence: [] as string[],
-            correlations: [] as BackendCorrelationEdge[],
-            headerTitle: 'No live reconstructed incident loaded',
-            dwellSec: 0,
-          };
-        }
+      if (!liveTimeline) {
         return {
-          entries: liveTimeline.items.map<UnifiedTimelineEntry>((item) => ({
-            id: item.id,
-            eventRefId: item.security_event_id,
-            timestamp: item.timestamp,
-            eventType: item.event_type,
-            sourceIp: item.source_ip,
-            destinationIp: item.destination_ip,
-            account: item.username,
-            hostname: item.hostname,
-            resource: item.resource,
-            detectionRule: item.detection_rule,
-            mitreTechnique: item.mitre_technique,
-            severity: item.severity,
-            evidenceReference: item.evidence_reference,
-            rawLog: item.raw_log,
-            classification: item.classification,
-            stage: item.attack_stage,
-            note: item.note,
-            missingFields: item.missing_fields,
-            relatedIds: item.related_event_ids,
-            isMock: false,
-          })),
-          observedStages: liveTimeline.observed_stages,
-          missingEvidence: liveTimeline.missing_evidence,
-          correlations: liveTimeline.correlations,
-          headerTitle: `${liveTimeline.incident_code} · ${liveTimeline.title}`,
-          dwellSec: liveTimeline.dwell_time_seconds,
+          entries: [] as UnifiedTimelineEntry[],
+          observedStages: [] as string[],
+          missingEvidence: [] as string[],
+          correlations: [] as BackendCorrelationEdge[],
+          headerTitle: 'Incident Timeline',
+          dwellSec: 0,
         };
       }
-
-      const rawMock = mockTimeline
-        .filter((t) => t.incidentId === incidentId)
-        .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
-
-      // Compute deterministic related groups in mock mode (same actor or host)
-      const mapped = rawMock.map<UnifiedTimelineEntry>((t) => {
-        const cls: EpistemicClass = t.isAnalystNote
-          ? 'analyst_hypothesis'
-          : t.severity === 'critical'
-            ? 'confirmed_observation'
-            : 'suspicious_indicator';
-        const related = rawMock
-          .filter((o) => o.id !== t.id && (o.host === t.host || o.actor === t.actor))
-          .map((o) => o.id);
-        return {
-          id: t.id,
-          eventRefId: t.id,
-          timestamp: t.timestamp,
-          eventType: t.sourceType,
-          sourceIp: t.actor.includes('→') ? t.actor.split('→')[0].trim() : null,
-          destinationIp: t.host,
-          account: t.actor,
-          hostname: t.host,
-          resource: null,
-          detectionRule: t.findingId ? t.findingId.toUpperCase() : null,
-          mitreTechnique: null,
-          severity: t.severity,
-          evidenceReference: t.eventId ? `mock_fixture (${t.eventId})` : 'analyst_note',
-          rawLog: t.rawExcerpt ?? null,
-          classification: cls,
-          stage: t.phase,
-          note: t.isAnalystNote ? t.narrative : null,
-          missingFields: t.isAnalystNote ? [] : ['session_id'],
-          relatedIds: related,
-          isPinned: t.isPinned,
-          isMock: true,
-        };
-      });
-
-      const stages = Array.from(new Set(rawMock.map((m) => m.phase)));
       return {
-        entries: mapped,
-        observedStages: stages,
-        missingEvidence: [
-          'Mock preview does not include raw session_id correlation tokens.',
-          'Switch to Live Backend Mode once PostgreSQL is running to view real reconstructed gaps.',
-        ],
-        correlations: [] as BackendCorrelationEdge[],
-        headerTitle: mockIncident
-          ? `${mockIncident.incidentCode} · ${mockIncident.title}`
-          : 'Mock Timeline Preview',
-        dwellSec: (mockIncident?.dwellTimeMinutes ?? 0) * 60,
+        entries: liveTimeline.items.map<UnifiedTimelineEntry>((item) => ({
+          id: item.id,
+          eventRefId: item.security_event_id,
+          timestamp: item.timestamp,
+          eventType: item.event_type,
+          sourceIp: item.source_ip,
+          destinationIp: item.destination_ip,
+          account: item.username,
+          hostname: item.hostname,
+          resource: item.resource,
+          detectionRule: item.detection_rule,
+          mitreTechnique: item.mitre_technique,
+          severity: item.severity,
+          evidenceReference: item.evidence_reference,
+          rawLog: item.raw_log,
+          classification: item.classification,
+          stage: item.attack_stage,
+          note: item.note,
+          missingFields: item.missing_fields,
+          relatedIds: item.related_event_ids,
+        })),
+        observedStages: liveTimeline.observed_stages,
+        missingEvidence: liveTimeline.missing_evidence,
+        correlations: liveTimeline.correlations,
+        headerTitle: `${liveTimeline.incident_code} · ${liveTimeline.title}`,
+        dwellSec: liveTimeline.dwell_time_seconds,
       };
-    }, [isLive, liveTimeline, mockTimeline, incidentId, mockIncident]);
+    }, [liveTimeline]);
 
   const availableEventTypes = useMemo(
     () => Array.from(new Set(entries.map((e) => e.eventType))),
@@ -335,137 +244,63 @@ export function TimelinePage() {
     );
   }, [highlightedId, correlations]);
 
-  const handleSaveMockNote = () => {
-    if (!noteTitle.trim() || !noteBody.trim()) return;
-    if (currentUser.role === 'viewer') {
-      pushToast({
-        tone: 'amber',
-        title: 'RBAC restriction (simulated)',
-        detail: 'Viewer role cannot annotate the attack timeline.',
-      });
-      return;
-    }
-    addTimelineNote({
-      incidentId,
-      phase: notePhase,
-      title: noteTitle,
-      narrative: noteBody,
-      severity: noteSeverity,
-    });
-    setNoteTitle('');
-    setNoteBody('');
-    setModalOpen(false);
-    pushToast({ tone: 'emerald', title: 'Analyst hypothesis pinned to mock timeline' });
-  };
-
   return (
     <div className="space-y-5">
       <PageHeader
-        eyebrow={isLive ? 'Live Reconstruction' : 'Preview Timeline'}
         title="Attack Timeline"
-        description="Evidence-backed chronological event sequence with explicit uncertainty tracking."
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {!isLive ? (
-              <>
-                <Select
-                  value={incidentId}
-                  onChange={(e) => setIncidentId(e.target.value)}
-                  className="font-mono text-[11px]"
-                >
-                  {mockIncidents.map((inc) => (
-                    <option key={inc.id} value={inc.id}>
-                      {inc.incidentCode}
-                    </option>
-                  ))}
-                </Select>
-                <Select
-                  value={severityFilter}
-                  onChange={(e) => setSeverityFilter(e.target.value as 'all' | Severity)}
-                  className="font-mono text-[11px]"
-                >
-                  <option value="all">All Severities</option>
-                  <option value="critical">Critical</option>
-                  <option value="high">High</option>
-                  <option value="medium">Medium</option>
-                  <option value="low">Low</option>
-                </Select>
-                <Button
-                  variant={showFilters ? 'secondary' : 'ghost'}
-                  size="sm"
-                  onClick={() => setShowFilters((v) => !v)}
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  Gaps &amp; Filters
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() => {
-                    if (stageFilter !== 'all' && MOCK_PHASES.includes(stageFilter as KillChainPhase)) {
-                      setNotePhase(stageFilter as KillChainPhase);
-                    }
-                    setModalOpen(true);
-                  }}
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Hypothesis
-                </Button>
-              </>
-            ) : (
-              <>
-                <Select
-                  value={liveIncidentId}
-                  onChange={(e) => {
-                    if (apiToken) void loadLiveIncident(apiToken, e.target.value);
-                  }}
-                  className="font-mono text-[11px]"
-                >
-                  {liveIncidents.length === 0 ? (
-                    <option value="">No incidents yet</option>
-                  ) : (
-                    liveIncidents.map((inc) => (
-                      <option key={inc.id} value={inc.id}>
-                        {inc.incident_code} ({inc.severity})
-                      </option>
-                    ))
-                  )}
-                </Select>
-                <Select
-                  value={severityFilter}
-                  onChange={(e) => setSeverityFilter(e.target.value as 'all' | Severity)}
-                  className="font-mono text-[11px]"
-                >
-                  <option value="all">All Severities</option>
-                  <option value="critical">Critical</option>
-                  <option value="high">High</option>
-                  <option value="medium">Medium</option>
-                  <option value="low">Low</option>
-                </Select>
-                <Button
-                  variant={showFilters ? 'secondary' : 'ghost'}
-                  size="sm"
-                  onClick={() => setShowFilters((v) => !v)}
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  Gaps &amp; Filters
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={liveBusy}
-                  onClick={() => void handleRunReconstruction()}
-                >
-                  <RefreshCw className={cn('w-3.5 h-3.5', liveBusy && 'animate-spin')} />
-                  Reconstruct
-                </Button>
-              </>
-            )}
+            <Select
+              value={liveIncidentId}
+              onChange={(e) => {
+                if (apiToken && e.target.value) void loadLiveIncident(apiToken, e.target.value);
+              }}
+              className="font-mono text-[11px]"
+              aria-label="Select incident"
+            >
+              {liveIncidents.length === 0 ? (
+                <option value="">No incidents yet</option>
+              ) : (
+                liveIncidents.map((inc) => (
+                  <option key={inc.id} value={inc.id}>
+                    {inc.incident_code} ({inc.severity})
+                  </option>
+                ))
+              )}
+            </Select>
+            <Select
+              value={severityFilter}
+              onChange={(e) => setSeverityFilter(e.target.value as 'all' | Severity)}
+              className="font-mono text-[11px]"
+            >
+              <option value="all">All Severities</option>
+              <option value="critical">Critical</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </Select>
+            <Button
+              variant={showFilters ? 'secondary' : 'ghost'}
+              size="sm"
+              onClick={() => setShowFilters((v) => !v)}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              Gaps &amp; Filters
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={liveBusy}
+              onClick={() => void handleRunReconstruction()}
+            >
+              <RefreshCw className={cn('w-3.5 h-3.5', liveBusy && 'animate-spin')} />
+              Reconstruct
+            </Button>
           </div>
         }
       />
 
-      {isLive && liveError && (
+      {liveError && (
         <div className="p-3 border border-vg-critical-border bg-vg-critical-bg text-[11px] font-mono text-vg-critical rounded-[2px]">
           {liveError}
         </div>
@@ -587,10 +422,19 @@ export function TimelinePage() {
           ) : undefined
         }
       >
-        {filteredEntries.length === 0 ? (
+        {liveBusy && !liveTimeline ? (
+          <TableSkeleton rows={5} />
+        ) : entries.length === 0 ? (
+          <EmptyState
+            title="No reconstructed timeline yet"
+            description="Ingest logs and run reconstruction to inspect correlated chronological events."
+            actionLabel="Reconstruct"
+            onAction={() => void handleRunReconstruction()}
+          />
+        ) : filteredEntries.length === 0 ? (
           <EmptyState
             title="No timeline events match active filters"
-            description="Reset filters or run deterministic attack reconstruction in Live Backend mode."
+            description="Reset active filters to display all reconstructed events for this incident."
             actionLabel="Reset Filters"
             onAction={() => {
               setEventTypeFilter('all');
@@ -688,21 +532,6 @@ export function TimelinePage() {
                           )}
                           Details
                         </Button>
-                        {entry.isMock && (
-                          <button
-                            type="button"
-                            onClick={() => togglePin(entry.id)}
-                            className={cn(
-                              'p-1 border rounded-[2px] cursor-pointer',
-                              entry.isPinned
-                                ? 'border-vg-emerald bg-vg-emerald-bg text-vg-emerald-bright'
-                                : 'border-vg-border bg-vg-surface text-vg-text-muted',
-                            )}
-                            aria-label="Toggle pin"
-                          >
-                            <Pin className="w-3 h-3" />
-                          </button>
-                        )}
                       </div>
                     </div>
 
@@ -785,83 +614,6 @@ export function TimelinePage() {
           </div>
         )}
       </Panel>
-
-      <ModalDialog
-        open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        title="Add Analyst Hypothesis (Mock Preview)"
-        subtitle="Explicitly labelled as an analyst hypothesis — separate from confirmed observations."
-      >
-        <div className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[10px] font-mono uppercase text-vg-text-muted mb-1">
-                Stage
-              </label>
-              <Select
-                value={notePhase}
-                onChange={(e) => setNotePhase(e.target.value as KillChainPhase)}
-                className="w-full"
-              >
-                {MOCK_PHASES.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div>
-              <label className="block text-[10px] font-mono uppercase text-vg-text-muted mb-1">
-                Severity
-              </label>
-              <Select
-                value={noteSeverity}
-                onChange={(e) => setNoteSeverity(e.target.value as Severity)}
-                className="w-full"
-              >
-                <option value="critical">Critical</option>
-                <option value="high">High</option>
-                <option value="medium">Medium</option>
-                <option value="low">Low</option>
-              </Select>
-            </div>
-          </div>
-          <div>
-            <label className="block text-[10px] font-mono uppercase text-vg-text-muted mb-1">
-              Hypothesis Title
-            </label>
-            <Input
-              value={noteTitle}
-              onChange={(e) => setNoteTitle(e.target.value)}
-              placeholder="e.g., Possible lateral SMB pivot awaiting host logs"
-              className="w-full"
-            />
-          </div>
-          <div>
-            <label className="block text-[10px] font-mono uppercase text-vg-text-muted mb-1">
-              Supporting Rationale
-            </label>
-            <Textarea
-              rows={3}
-              value={noteBody}
-              onChange={(e) => setNoteBody(e.target.value)}
-              className="w-full"
-            />
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" onClick={() => setModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              variant="primary"
-              disabled={!noteTitle.trim() || !noteBody.trim()}
-              onClick={handleSaveMockNote}
-            >
-              Add Hypothesis
-            </Button>
-          </div>
-        </div>
-      </ModalDialog>
     </div>
   );
 }

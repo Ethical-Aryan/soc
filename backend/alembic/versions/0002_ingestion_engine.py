@@ -70,7 +70,8 @@ def upgrade() -> None:
     op.execute(
         "UPDATE security_events SET event_id = 'VG-EVT-' || UPPER(SUBSTR(REPLACE(CAST(id AS TEXT), '-', ''), 1, 16)) WHERE event_id IS NULL"
     )
-    op.alter_column("security_events", "event_id", nullable=False)
+    with op.batch_alter_table("security_events") as batch_op:
+        batch_op.alter_column("event_id", existing_type=sa.String(length=40), nullable=False)
     op.create_index("ix_security_events_event_id", "security_events", ["event_id"], unique=True)
     op.create_index("ix_security_events_event_type", "security_events", ["event_type"])
     op.create_index("ix_security_events_status", "security_events", ["status"])

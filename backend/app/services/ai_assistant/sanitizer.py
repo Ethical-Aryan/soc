@@ -45,3 +45,20 @@ def wrap_evidence_block(event_id: str, timestamp_iso: str, source_ref: str, sani
         f"{sanitized_log}\n"
         f"</untrusted_log_evidence>"
     )
+
+
+_IPV4_RE = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
+
+
+def extract_ipv4_addresses(text: str) -> set[str]:
+    """Extract IPv4 addresses from narrative text for grounding verification."""
+    return set(_IPV4_RE.findall(text or ""))
+
+
+def sanitize_model_prose(text: str, *, max_len: int = 1200) -> tuple[str, bool]:
+    """Strip control/bidi characters and flag imperative/tamper text in model output."""
+    cleaned = _CONTROL_AND_BIDI_RE.sub("", text or "").strip()
+    flagged = any(pat.search(cleaned) for _, pat in _INJECTION_PATTERNS)
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len] + "...[truncated]"
+    return cleaned, flagged

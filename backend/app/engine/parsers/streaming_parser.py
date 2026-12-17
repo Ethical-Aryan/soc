@@ -321,41 +321,60 @@ def iter_csv_records(
     max_line_length: int,
 ) -> Iterator[StandardizedEvent | InvalidRecord]:
     """Stream CSV rows lazily from disk without loading the file into memory."""
-    with file_path.open("r", encoding="utf-8-sig", newline="") as handle:
-        reader = csv.reader(handle)
-        try:
-            header = next(reader)
-        except StopIteration:
-            yield InvalidRecord(1, "EMPTY_CSV", "CSV file contains no header row.", "")
-            return
+    prev_limit = csv.field_size_limit()
+    csv.field_size_limit(max(prev_limit, max_line_length * 4))
+    try:
+        with file_path.open("r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.reader(handle)
+            try:
+                header = next(reader)
+            except StopIteration:
+                yield InvalidRecord(1, "EMPTY_CSV", "CSV file contains no header row.", "")
+                return
 
-        cleaned_header = [h.strip() for h in header]
-        if not any(cleaned_header):
-            yield InvalidRecord(1, "INVALID_HEADER", "CSV header row is empty.", ",".join(header))
-            return
+            cleaned_header = [h.strip() for h in header]
+            if not any(cleaned_header):
+                yield InvalidRecord(1, "INVALID_HEADER", "CSV header row is empty.", ",".join(header))
+                return
 
-        expected_cols = len(cleaned_header)
-        for row_num, row in enumerate(reader, start=2):
-            if not row or all(not cell.strip() for cell in row):
-                continue
-            raw_line = ",".join(row)
-            if len(row) != expected_cols:
-                yield InvalidRecord(
+            expected_cols = len(cleaned_header)
+            row_num = 1
+            while True:
+                row_num += 1
+                try:
+                    row = next(reader)
+                except StopIteration:
+                    break
+                except csv.Error as exc:
+                    yield InvalidRecord(
+                        record_number=row_num,
+                        error_code="MALFORMED_CSV_ROW",
+                        error_message=f"CSV parsing error: {exc}",
+                        raw_record="",
+                    )
+                    continue
+                if not row or all(not cell.strip() for cell in row):
+                    continue
+                raw_line = ",".join(row)
+                if len(row) != expected_cols:
+                    yield InvalidRecord(
+                        record_number=row_num,
+                        error_code="MALFORMED_CSV_ROW",
+                        error_message=f"Expected {expected_cols} columns, received {len(row)}.",
+                        raw_record=raw_line[:2000],
+                    )
+                    continue
+                record_dict = dict(zip(cleaned_header, row, strict=True))
+                yield normalize_record(
+                    record_dict,
                     record_number=row_num,
-                    error_code="MALFORMED_CSV_ROW",
-                    error_message=f"Expected {expected_cols} columns, received {len(row)}.",
-                    raw_record=raw_line[:2000],
+                    raw_log=raw_line,
+                    source_file=source_file,
+                    category_hint=category_hint,
+                    max_line_length=max_line_length,
                 )
-                continue
-            record_dict = dict(zip(cleaned_header, row, strict=True))
-            yield normalize_record(
-                record_dict,
-                record_number=row_num,
-                raw_log=raw_line,
-                source_file=source_file,
-                category_hint=category_hint,
-                max_line_length=max_line_length,
-            )
+    finally:
+        csv.field_size_limit(prev_limit)
 
 
 def _iter_json_array_stream(
@@ -391,24 +410,50 @@ def _iter_json_array_stream(
         return
 
     first = buffer[pos]
-    # Single JSON object (may wrap {"events": [...] } or {"records": [...] })
+    # Single JSON object or wrapped {"events": [...] } / {"records": [...] } / {"logs": [...] }
     if first == "{":
-        rest = buffer[pos:] + handle.read()
-        try:
-            obj = json.loads(rest)
-        except json.JSONDecodeError as exc:
-            yield InvalidRecord(1, "INVALID_JSON", f"Malformed JSON: {exc.msg}.", rest[:500])
-            return
-        if isinstance(obj, dict):
-            for wrap_key in ("events", "Events", "records", "Records", "logs"):
-                if wrap_key in obj and isinstance(obj[wrap_key], list):
-                    for idx, item in enumerate(obj[wrap_key], start=1):
-                        yield (idx, item)
-                    return
-        yield (1, obj)
-        return
+        import re as _re
 
-    if first != "[":
+        wrap_match = _re.search(
+            r'"(?:events|Events|records|Records|logs)"\s*:\s*\[',
+            buffer[pos : pos + 4096],
+        )
+        if wrap_match is not None:
+            pos += wrap_match.end() - 1  # position directly at '[' to stream array incrementally
+        else:
+            # Flat single-object JSON: bounded read (max 1 MB) to prevent OOM on malformed payloads
+            chunks = [buffer[pos:]]
+            total_len = len(chunks[0])
+            while total_len <= 1_048_576:
+                more = handle.read(chunk_size)
+                if not more:
+                    break
+                chunks.append(more)
+                total_len += len(more)
+            if total_len > 1_048_576:
+                yield InvalidRecord(
+                    1,
+                    "RECORD_TOO_LARGE",
+                    "Unwrapped single JSON object exceeded 1 MB streaming limit.",
+                    chunks[0][:500],
+                )
+                return
+            rest = "".join(chunks)
+            try:
+                obj = json.loads(rest)
+            except json.JSONDecodeError as exc:
+                yield InvalidRecord(1, "INVALID_JSON", f"Malformed JSON: {exc.msg}.", rest[:500])
+                return
+            if isinstance(obj, dict):
+                for wrap_key in ("events", "Events", "records", "Records", "logs"):
+                    if wrap_key in obj and isinstance(obj[wrap_key], list):
+                        for idx, item in enumerate(obj[wrap_key], start=1):
+                            yield (idx, item)
+                        return
+            yield (1, obj)
+            return
+
+    if buffer[pos] != "[":
         yield InvalidRecord(
             1,
             "INVALID_JSON_SCHEMA",

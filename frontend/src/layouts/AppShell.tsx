@@ -20,9 +20,9 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { logoutBackend } from '@/api/client';
 import { ToastViewport } from '@/components/feedback/Feedback';
 import { useVaultStore } from '@/services/useVaultStore';
-import type { DateRangePreset } from '@/types/forensics';
 import { cn } from '@/utils/cn';
 
 const NAV_ITEMS = [
@@ -37,8 +37,6 @@ const NAV_ITEMS = [
   { to: '/reports', label: 'Reports', icon: FileText },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
-
-const RANGE_OPTIONS: DateRangePreset[] = ['24h', '7d', '30d', 'all'];
 
 export function VaultGuardMark({ compact = false }: { compact?: boolean }) {
   return (
@@ -60,21 +58,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const navigate = useNavigate();
 
-  const currentUser = useVaultStore((s) => s.currentUser);
-  const sessionMode = useVaultStore((s) => s.sessionMode);
-  const dateRange = useVaultStore((s) => s.dateRange);
+  const apiUser = useVaultStore((s) => s.apiUser);
+  const apiToken = useVaultStore((s) => s.apiToken);
   const globalSearch = useVaultStore((s) => s.globalSearch);
   const compactDensity = useVaultStore((s) => s.compactDensity);
-  const isSimulatingLoad = useVaultStore((s) => s.isSimulatingLoad);
-
-  const setDateRange = useVaultStore((s) => s.setDateRange);
   const setGlobalSearch = useVaultStore((s) => s.setGlobalSearch);
-  const triggerRefresh = useVaultStore((s) => s.triggerSimulatedRefresh);
+  const triggerRefresh = useVaultStore((s) => s.triggerRefresh);
   const logout = useVaultStore((s) => s.logout);
 
   const handleLogout = () => {
+    if (apiToken) {
+      void logoutBackend(apiToken).catch(() => undefined);
+    }
     logout();
-    navigate('/');
+    navigate('/login');
   };
 
   const renderSidebarContent = (isMobile = false) => {
@@ -146,40 +143,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </ul>
         </nav>
 
-        {/* Single calm session indicator + user footer */}
-        <div className="border-t border-vg-border p-3 space-y-2.5 shrink-0">
+        <div className="border-t border-vg-border p-3 space-y-2 shrink-0">
           {!isCompact ? (
-            <div className="px-1.5 space-y-2">
-              <div className="flex items-center gap-2 text-[10px] font-mono uppercase tracking-[0.08em]">
-                <span
-                  className={cn(
-                    'w-1.5 h-1.5 rounded-full',
-                    sessionMode === 'live' ? 'bg-vg-emerald' : 'bg-vg-amber',
-                  )}
-                />
-                <span className={sessionMode === 'live' ? 'text-vg-emerald-bright' : 'text-vg-amber'}>
-                  {sessionMode === 'live' ? 'Live API' : 'Demo Mode'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-[12px] font-medium text-vg-text truncate">
-                    {currentUser.fullName}
-                  </div>
-                  <div className="text-[10px] text-vg-text-dim capitalize">
-                    {currentUser.role.replace('_', ' ')}
-                  </div>
+            <div className="px-1.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[12px] font-medium text-vg-text truncate">
+                  {apiUser?.full_name ?? 'Analyst'}
                 </div>
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  className="p-1.5 text-vg-text-muted hover:text-vg-critical cursor-pointer"
-                  title="Sign out"
-                  aria-label="Sign out"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
+                <div className="text-[10px] text-vg-text-dim capitalize">
+                  {(apiUser?.role ?? 'analyst').replace('_', ' ')}
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="p-1.5 text-vg-text-muted hover:text-vg-critical cursor-pointer"
+                title="Sign out"
+                aria-label="Sign out"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
             </div>
           ) : (
             <button
@@ -229,7 +212,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       )}
 
       <div className="print-flow-reset flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        {/* Clean, airy Top Utility Bar */}
         <header className="no-print h-14 shrink-0 flex items-center justify-between gap-4 px-4 sm:px-6 bg-vg-void border-b border-vg-border">
           <div className="flex items-center gap-3 min-w-0 flex-1 max-w-md">
             <button
@@ -254,34 +236,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="hidden sm:flex items-center border border-vg-border rounded-[2px] bg-vg-surface">
-              {RANGE_OPTIONS.map((opt) => (
-                <button
-                  key={opt}
-                  type="button"
-                  onClick={() => setDateRange(opt)}
-                  className={cn(
-                    'px-2.5 py-1 text-[11px] font-mono uppercase cursor-pointer border-r border-vg-border last:border-r-0 transition-colors',
-                    dateRange === opt
-                      ? 'bg-vg-emerald-bg text-vg-emerald-bright'
-                      : 'text-vg-text-muted hover:text-vg-text',
-                  )}
-                >
-                  {opt}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={triggerRefresh}
-              className="h-8 w-8 inline-flex items-center justify-center border border-vg-border bg-vg-surface hover:bg-vg-elevated text-vg-text-secondary rounded-[2px] cursor-pointer"
-              title="Refresh view"
-              aria-label="Refresh view"
-            >
-              <RefreshCw className={cn('w-3.5 h-3.5', isSimulatingLoad && 'animate-spin text-vg-emerald')} />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={triggerRefresh}
+            className="h-8 w-8 inline-flex items-center justify-center border border-vg-border bg-vg-surface hover:bg-vg-elevated text-vg-text-secondary rounded-[2px] cursor-pointer"
+            title="Refresh view"
+            aria-label="Refresh view"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+          </button>
         </header>
 
         <main className="flex-1 overflow-y-auto px-5 sm:px-8 py-6">

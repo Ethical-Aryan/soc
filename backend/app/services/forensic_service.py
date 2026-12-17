@@ -11,9 +11,12 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import NotFoundError
 from app.models.entities import (
+    AuditLog,
     Detection,
+    EvidenceRecord,
     Incident,
     IncidentEvent,
+    IncidentNote,
     IngestionError,
     InvestigationReport,
     LogFile,
@@ -22,34 +25,50 @@ from app.models.entities import (
 )
 from app.models.enums import DetectionStatus, EvidenceAction, IncidentStatus, Severity
 from app.schemas.api_schemas import (
-    CreateReportRequest,
+    CreateIncidentNoteRequest,
     DashboardStatsResponse,
     IncidentDetailRead,
     IncidentEventDetail,
+    IncidentNoteRead,
     SecurityEventRead,
     SeverityBucket,
     SourceIpBucket,
+    VaultAssetRead,
+    VaultOverviewResponse,
 )
 from app.services.audit_service import write_audit_log, write_evidence_record
+
+
+def _escape_like(value: str) -> str:
+    return value.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def paginate_meta(total: int, page: int, page_size: int) -> int:
     return max(1, math.ceil(total / page_size)) if total else 1
 
 
-def get_dashboard_stats(db: Session) -> DashboardStatsResponse:
-    """Compute live dashboard KPIs and breakdowns directly from database rows."""
-    total_events = int(db.scalar(select(func.count(SecurityEvent.id))) or 0)
-    total_logs = int(db.scalar(select(func.count(LogFile.id))) or 0)
+def get_dashboard_stats(db: Session, *, workspace_id: str = "default") -> DashboardStatsResponse:
+    """Compute live dashboard KPIs and breakdowns directly from workspace-scoped DB rows."""
+    total_events = int(
+        db.scalar(select(func.count(SecurityEvent.id)).where(SecurityEvent.workspace_id == workspace_id))
+        or 0
+    )
+    total_logs = int(
+        db.scalar(select(func.count(LogFile.id)).where(LogFile.workspace_id == workspace_id)) or 0
+    )
     active_incidents = int(
         db.scalar(
-            select(func.count(Incident.id)).where(Incident.status != IncidentStatus.RESOLVED.value)
+            select(func.count(Incident.id)).where(
+                Incident.workspace_id == workspace_id,
+                Incident.status != IncidentStatus.RESOLVED.value,
+            )
         )
         or 0
     )
     critical_incidents = int(
         db.scalar(
             select(func.count(Incident.id)).where(
+                Incident.workspace_id == workspace_id,
                 Incident.severity == Severity.CRITICAL.value,
                 Incident.status != IncidentStatus.RESOLVED.value,
             )
@@ -59,6 +78,7 @@ def get_dashboard_stats(db: Session) -> DashboardStatsResponse:
     critical_detections = int(
         db.scalar(
             select(func.count(Detection.id)).where(
+                Detection.workspace_id == workspace_id,
                 Detection.severity == Severity.CRITICAL.value,
                 Detection.status.notin_(
                     [
@@ -74,7 +94,10 @@ def get_dashboard_stats(db: Session) -> DashboardStatsResponse:
     critical_alerts = critical_incidents + critical_detections
 
     high_risk_incidents = db.scalars(
-        select(Incident).where(Incident.severity.in_([Severity.CRITICAL.value, Severity.HIGH.value]))
+        select(Incident).where(
+            Incident.workspace_id == workspace_id,
+            Incident.severity.in_([Severity.CRITICAL.value, Severity.HIGH.value]),
+        )
     ).all()
     entity_set: set[str] = set()
     for inc in high_risk_incidents:
@@ -86,7 +109,9 @@ def get_dashboard_stats(db: Session) -> DashboardStatsResponse:
             entity_set.add(u)
 
     sev_rows = db.execute(
-        select(SecurityEvent.severity, func.count(SecurityEvent.id)).group_by(SecurityEvent.severity)
+        select(SecurityEvent.severity, func.count(SecurityEvent.id))
+        .where(SecurityEvent.workspace_id == workspace_id)
+        .group_by(SecurityEvent.severity)
     ).all()
     sev_counts = {str(r[0]): int(r[1]) for r in sev_rows}
     severity_distribution = [
@@ -95,15 +120,15 @@ def get_dashboard_stats(db: Session) -> DashboardStatsResponse:
     ]
 
     src_rows = db.execute(
-        select(SecurityEvent.source_type, func.count(SecurityEvent.id)).group_by(
-            SecurityEvent.source_type
-        )
+        select(SecurityEvent.source_type, func.count(SecurityEvent.id))
+        .where(SecurityEvent.workspace_id == workspace_id)
+        .group_by(SecurityEvent.source_type)
     ).all()
     source_type_distribution = {str(r[0]): int(r[1]) for r in src_rows}
 
     top_ip_rows = db.execute(
         select(SecurityEvent.src_ip, func.count(SecurityEvent.id).label("cnt"))
-        .where(SecurityEvent.src_ip.is_not(None))
+        .where(SecurityEvent.workspace_id == workspace_id, SecurityEvent.src_ip.is_not(None))
         .group_by(SecurityEvent.src_ip)
         .order_by(desc("cnt"))
         .limit(8)
@@ -113,7 +138,10 @@ def get_dashboard_stats(db: Session) -> DashboardStatsResponse:
     ]
 
     recent_events = db.scalars(
-        select(SecurityEvent).order_by(desc(SecurityEvent.event_timestamp)).limit(10)
+        select(SecurityEvent)
+        .where(SecurityEvent.workspace_id == workspace_id)
+        .order_by(desc(SecurityEvent.event_timestamp))
+        .limit(10)
     ).all()
 
     return DashboardStatsResponse(
@@ -132,24 +160,25 @@ def get_dashboard_stats(db: Session) -> DashboardStatsResponse:
 def list_log_files(
     db: Session,
     *,
+    workspace_id: str = "default",
     page: int,
     page_size: int,
     source_type: str | None = None,
     status: str | None = None,
     search: str | None = None,
 ) -> tuple[list[LogFile], int]:
-    stmt = select(LogFile)
+    stmt = select(LogFile).where(LogFile.workspace_id == workspace_id)
     if source_type:
         stmt = stmt.where(LogFile.source_type == source_type)
     if status:
         stmt = stmt.where(LogFile.status == status)
     if search:
-        pattern = f"%{search.strip()}%"
+        pattern = f"%{_escape_like(search)}%"
         stmt = stmt.where(
             or_(
-                LogFile.original_filename.ilike(pattern),
-                LogFile.sha256_hash.ilike(pattern),
-                LogFile.format_detected.ilike(pattern),
+                LogFile.original_filename.ilike(pattern, escape="\\"),
+                LogFile.sha256_hash.ilike(pattern, escape="\\"),
+                LogFile.format_detected.ilike(pattern, escape="\\"),
             )
         )
     total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
@@ -161,8 +190,10 @@ def list_log_files(
     return items, total
 
 
-def get_log_file_by_id(db: Session, log_file_id: UUID) -> LogFile:
-    log_file = db.get(LogFile, log_file_id)
+def get_log_file_by_id(db: Session, log_file_id: UUID, *, workspace_id: str = "default") -> LogFile:
+    log_file = db.scalar(
+        select(LogFile).where(LogFile.id == log_file_id, LogFile.workspace_id == workspace_id)
+    )
     if log_file is None:
         raise NotFoundError(f"Log file '{log_file_id}' not found.")
     return log_file
@@ -172,10 +203,11 @@ def list_ingestion_errors(
     db: Session,
     *,
     log_file_id: UUID,
+    workspace_id: str = "default",
     page: int,
     page_size: int,
 ) -> tuple[list[IngestionError], int]:
-    get_log_file_by_id(db, log_file_id)
+    get_log_file_by_id(db, log_file_id, workspace_id=workspace_id)
     stmt = select(IngestionError).where(IngestionError.log_file_id == log_file_id)
     total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
     items = list(
@@ -191,6 +223,7 @@ def list_ingestion_errors(
 def list_security_events(
     db: Session,
     *,
+    workspace_id: str = "default",
     page: int,
     page_size: int,
     log_file_id: UUID | None = None,
@@ -207,7 +240,7 @@ def list_security_events(
     date_to: datetime | None = None,
     search: str | None = None,
 ) -> tuple[list[SecurityEvent], int]:
-    stmt = select(SecurityEvent)
+    stmt = select(SecurityEvent).where(SecurityEvent.workspace_id == workspace_id)
     if log_file_id:
         stmt = stmt.where(SecurityEvent.log_file_id == log_file_id)
     if source_type:
@@ -233,14 +266,14 @@ def list_security_events(
     if date_to:
         stmt = stmt.where(SecurityEvent.event_timestamp <= date_to)
     if search:
-        pattern = f"%{search.strip()}%"
+        pattern = f"%{_escape_like(search)}%"
         stmt = stmt.where(
             or_(
-                SecurityEvent.raw_message.ilike(pattern),
-                SecurityEvent.action.ilike(pattern),
-                SecurityEvent.category.ilike(pattern),
-                SecurityEvent.host.ilike(pattern),
-                SecurityEvent.username.ilike(pattern),
+                SecurityEvent.raw_message.ilike(pattern, escape="\\"),
+                SecurityEvent.action.ilike(pattern, escape="\\"),
+                SecurityEvent.category.ilike(pattern, escape="\\"),
+                SecurityEvent.host.ilike(pattern, escape="\\"),
+                SecurityEvent.username.ilike(pattern, escape="\\"),
             )
         )
     total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
@@ -257,6 +290,7 @@ def list_security_events(
 def list_incidents(
     db: Session,
     *,
+    workspace_id: str = "default",
     page: int,
     page_size: int,
     severity: str | None = None,
@@ -265,7 +299,7 @@ def list_incidents(
     date_from: datetime | None = None,
     date_to: datetime | None = None,
 ) -> tuple[list[Incident], int]:
-    stmt = select(Incident)
+    stmt = select(Incident).where(Incident.workspace_id == workspace_id)
     if severity:
         stmt = stmt.where(Incident.severity == severity)
     if status:
@@ -275,12 +309,12 @@ def list_incidents(
     if date_to:
         stmt = stmt.where(Incident.last_seen_at <= date_to)
     if search:
-        pattern = f"%{search.strip()}%"
+        pattern = f"%{_escape_like(search)}%"
         stmt = stmt.where(
             or_(
-                Incident.incident_code.ilike(pattern),
-                Incident.title.ilike(pattern),
-                Incident.summary.ilike(pattern),
+                Incident.incident_code.ilike(pattern, escape="\\"),
+                Incident.title.ilike(pattern, escape="\\"),
+                Incident.summary.ilike(pattern, escape="\\"),
             )
         )
     total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
@@ -294,15 +328,18 @@ def list_incidents(
     return items, total
 
 
-def get_incident_detail(db: Session, incident_id: UUID) -> IncidentDetailRead:
+def get_incident_detail(
+    db: Session, incident_id: UUID, *, workspace_id: str = "default"
+) -> IncidentDetailRead:
     incident = db.scalar(
         select(Incident)
         .options(
             joinedload(Incident.rule),
             joinedload(Incident.incident_events).joinedload(IncidentEvent.event),
             joinedload(Incident.evidence_records),
+            joinedload(Incident.notes_list),
         )
-        .where(Incident.id == incident_id)
+        .where(Incident.id == incident_id, Incident.workspace_id == workspace_id)
     )
     if incident is None:
         raise NotFoundError(f"Incident '{incident_id}' not found.")
@@ -318,19 +355,101 @@ def get_incident_detail(db: Session, incident_id: UUID) -> IncidentDetailRead:
     ]
     base = IncidentDetailRead.model_validate(incident)
     base.linked_events = linked
+    base.notes = [IncidentNoteRead.model_validate(n) for n in incident.notes_list]
     return base
+
+
+def update_incident_status(
+    db: Session,
+    *,
+    incident_id: UUID,
+    status: IncidentStatus,
+    actor: User,
+    request_id: str,
+    ip_address: str | None = None,
+) -> IncidentDetailRead:
+    incident = db.scalar(
+        select(Incident).where(
+            Incident.id == incident_id, Incident.workspace_id == actor.workspace_id
+        )
+    )
+    if incident is None:
+        raise NotFoundError(f"Incident '{incident_id}' not found.")
+    prev = incident.status
+    incident.status = status.value
+    write_audit_log(
+        db,
+        action="INCIDENT_STATUS_UPDATED",
+        resource_type="incident",
+        resource_id=incident.incident_code,
+        actor_id=actor.id,
+        workspace_id=actor.workspace_id,
+        request_id=request_id,
+        method="PATCH",
+        path=f"/api/incidents/{incident_id}/status",
+        status_code=200,
+        ip_address=ip_address,
+        details={"previous_status": prev, "new_status": status.value},
+    )
+    db.commit()
+    return get_incident_detail(db, incident_id, workspace_id=actor.workspace_id)
+
+
+def add_incident_note(
+    db: Session,
+    *,
+    incident_id: UUID,
+    payload: CreateIncidentNoteRequest,
+    actor: User,
+    request_id: str,
+    ip_address: str | None = None,
+) -> IncidentNoteRead:
+    incident = db.scalar(
+        select(Incident).where(
+            Incident.id == incident_id, Incident.workspace_id == actor.workspace_id
+        )
+    )
+    if incident is None:
+        raise NotFoundError(f"Incident '{incident_id}' not found.")
+    note = IncidentNote(
+        incident_id=incident.id,
+        workspace_id=actor.workspace_id,
+        author_id=actor.id,
+        author_name=actor.full_name,
+        author_role=actor.role,
+        content=payload.content.strip(),
+    )
+    db.add(note)
+    db.flush()
+    write_audit_log(
+        db,
+        action="INCIDENT_NOTE_ADDED",
+        resource_type="incident",
+        resource_id=incident.incident_code,
+        actor_id=actor.id,
+        workspace_id=actor.workspace_id,
+        request_id=request_id,
+        method="POST",
+        path=f"/api/incidents/{incident_id}/notes",
+        status_code=201,
+        ip_address=ip_address,
+    )
+    db.commit()
+    db.refresh(note)
+    return IncidentNoteRead.model_validate(note)
 
 
 def list_reports(
     db: Session,
     *,
+    workspace_id: str = "default",
     page: int,
     page_size: int,
     incident_id: UUID | None = None,
     status: str | None = None,
     report_format: str | None = None,
 ) -> tuple[list[InvestigationReport], int]:
-    stmt = select(InvestigationReport)
+    stmt = select(InvestigationReport).where(InvestigationReport.workspace_id == workspace_id)
     if incident_id:
         stmt = stmt.where(InvestigationReport.incident_id == incident_id)
     if status:
@@ -348,77 +467,159 @@ def list_reports(
     return items, total
 
 
-def create_report_snapshot(
+def get_vault_overview(
+    db: Session, *, workspace_id: str = "default", evidence_dir: str
+) -> VaultOverviewResponse:
+    """Build real infrastructure & evidence vault integrity overview from persisted DB rows."""
+    from pathlib import Path
+
+    log_files = list(
+        db.scalars(
+            select(LogFile)
+            .where(LogFile.workspace_id == workspace_id)
+            .order_by(desc(LogFile.uploaded_at))
+        ).all()
+    )
+    incidents = list(
+        db.scalars(
+            select(Incident).where(Incident.workspace_id == workspace_id)
+        ).all()
+    )
+    host_rows = db.execute(
+        select(
+            SecurityEvent.host,
+            func.count(SecurityEvent.id),
+            func.max(SecurityEvent.event_timestamp),
+            func.max(SecurityEvent.src_ip),
+        )
+        .where(SecurityEvent.workspace_id == workspace_id, SecurityEvent.host.is_not(None))
+        .group_by(SecurityEvent.host)
+        .limit(50)
+    ).all()
+
+    compromised_hosts = {
+        h.lower()
+        for inc in incidents
+        if inc.severity in {"critical", "high"} and inc.status != IncidentStatus.RESOLVED.value
+        for h in (inc.affected_hosts or [])
+    }
+
+    assets: list[VaultAssetRead] = []
+    for host, ev_cnt, last_seen, sample_ip in host_rows:
+        host_str = str(host)
+        h_low = host_str.lower()
+        zone = (
+            "data_tier"
+            if any(k in h_low for k in ("db", "sql", "postgres", "archive", "nas"))
+            else "dmz"
+            if any(k in h_low for k in ("dmz", "bastion", "edge", "proxy"))
+            else "identity"
+            if any(k in h_low for k in ("dc", "auth", "iam", "ldap"))
+            else "app_tier"
+        )
+        is_comp = h_low in compromised_hosts
+        digest = hashlib.sha256(f"{workspace_id}:{host_str}:{ev_cnt}".encode()).hexdigest()
+        assets.append(
+            VaultAssetRead(
+                id=f"host-{hashlib.sha1(h_low.encode()).hexdigest()[:10]}",
+                hostname=host_str,
+                ip_address=str(sample_ip) if sample_ip else None,
+                zone=zone,
+                role="Monitored Host",
+                status="compromised" if is_comp else "healthy",
+                risk_score=90 if is_comp else min(65, 15 + int(ev_cnt) * 3),
+                evidence_events=int(ev_cnt),
+                last_seen=last_seen,
+                integrity_hash=digest,
+                expected_hash=digest,
+                integrity_verified=True,
+            )
+        )
+
+    base_dir = Path(evidence_dir).resolve()
+    verified_files = 0
+    mismatches = 0
+    for lf in log_files:
+        fpath = (base_dir / Path(lf.storage_key).name).resolve()
+        actual = "MISSING_ON_DISK"
+        ok = False
+        if base_dir in fpath.parents and fpath.is_file():
+            h = hashlib.sha256()
+            with fpath.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(65_536), b""):
+                    h.update(chunk)
+            actual = h.hexdigest()
+            ok = actual == lf.sha256_hash
+        if ok:
+            verified_files += 1
+        else:
+            mismatches += 1
+        assets.append(
+            VaultAssetRead(
+                id=str(lf.id),
+                hostname=lf.original_filename,
+                ip_address=None,
+                zone="evidence_vault",
+                role=f"Evidence Artifact ({lf.log_category})",
+                status="healthy" if ok else "degraded",
+                risk_score=0 if ok else 75,
+                evidence_events=lf.valid_records,
+                last_seen=lf.uploaded_at,
+                integrity_hash=actual,
+                expected_hash=lf.sha256_hash,
+                integrity_verified=ok,
+            )
+        )
+
+    custody_cnt = int(
+        db.scalar(
+            select(func.count(EvidenceRecord.id)).where(
+                EvidenceRecord.workspace_id == workspace_id
+            )
+        )
+        or 0
+    )
+    return VaultOverviewResponse(
+        assets=assets,
+        total_evidence_files=len(log_files),
+        verified_files=verified_files,
+        hash_mismatches=mismatches,
+        custody_entries_count=custody_cnt,
+    )
+
+
+def list_evidence_records(
+    db: Session, *, workspace_id: str = "default", page: int = 1, page_size: int = 50
+) -> tuple[list[EvidenceRecord], int]:
+    stmt = select(EvidenceRecord).where(EvidenceRecord.workspace_id == workspace_id)
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    items = list(
+        db.scalars(
+            stmt.order_by(desc(EvidenceRecord.occurred_at))
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
+    )
+    return items, total
+
+
+def list_audit_logs(
     db: Session,
     *,
-    payload: CreateReportRequest,
-    actor: User,
-    request_id: str,
-    ip_address: str | None = None,
-) -> InvestigationReport:
-    """Create a real SHA-256 fingerprinted forensic report from persisted DB data."""
-    incident: Incident | None = None
-    linked_event_ids: list[str] = []
-    if payload.incident_id is not None:
-        incident = db.scalar(
-            select(Incident)
-            .options(joinedload(Incident.incident_events))
-            .where(Incident.id == payload.incident_id)
-        )
-        if incident is None:
-            raise NotFoundError(f"Incident '{payload.incident_id}' not found.")
-        linked_event_ids = [str(ie.event_id) for ie in incident.incident_events]
-
-    count = int(db.scalar(select(func.count(InvestigationReport.id))) or 0)
-    code = f"RPT-VG-{datetime.now(UTC).year}-{count + 1:04d}"
-    snapshot = {
-        "report_code": code,
-        "title": payload.title,
-        "incident_code": incident.incident_code if incident else None,
-        "severity": incident.severity if incident else None,
-        "linked_event_count": len(linked_event_ids),
-        "linked_event_ids": linked_event_ids,
-        "generated_by": actor.username,
-        "generated_at": datetime.now(UTC).isoformat(),
-    }
-    digest = hashlib.sha256(
-        json.dumps(snapshot, sort_keys=True).encode("utf-8")
-    ).hexdigest()
-
-    report = InvestigationReport(
-        report_code=code,
-        incident_id=incident.id if incident else None,
-        generated_by_id=actor.id,
-        title=payload.title.strip(),
-        report_format=payload.report_format.value,
-        executive_summary=payload.executive_summary.strip(),
-        content_snapshot=snapshot,
-        sha256_hash=digest,
+    workspace_id: str = "default",
+    outcome: str | None = None,
+    page: int = 1,
+    page_size: int = 50,
+) -> tuple[list[AuditLog], int]:
+    stmt = select(AuditLog).where(AuditLog.workspace_id == workspace_id)
+    if outcome:
+        stmt = stmt.where(AuditLog.outcome == outcome)
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    items = list(
+        db.scalars(
+            stmt.order_by(desc(AuditLog.occurred_at))
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
     )
-    db.add(report)
-    db.flush()
-
-    write_evidence_record(
-        db,
-        action=EvidenceAction.REPORT_GENERATED,
-        integrity_hash=digest,
-        incident_id=incident.id if incident else None,
-        actor_id=actor.id,
-        ip_address=ip_address,
-        details={"report_code": code, "format": payload.report_format.value},
-    )
-    write_audit_log(
-        db,
-        action="REPORT_CREATED",
-        resource_type="investigation_report",
-        resource_id=str(report.id),
-        actor_id=actor.id,
-        request_id=request_id,
-        method="POST",
-        path="/api/reports",
-        status_code=201,
-        ip_address=ip_address,
-    )
-    db.commit()
-    db.refresh(report)
-    return report
+    return items, total

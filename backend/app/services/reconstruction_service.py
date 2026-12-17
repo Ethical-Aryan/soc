@@ -3,11 +3,12 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 from hashlib import sha256
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
+from app.core.config import get_settings
 from app.core.exceptions import NotFoundError
 from app.engine.correlation.reconstructor import (
     CorrelationConfig,
@@ -42,13 +43,20 @@ def run_attack_reconstruction(
     request_id: str,
     ip_address: str | None = None,
 ) -> tuple[int, int, int, int, list[ReconstructedIncidentBrief]]:
-    """Correlate stored events and non-benign detections into reconstructed incidents."""
-    ev_stmt = select(SecurityEvent)
+    """Correlate stored events and non-benign detections into workspace-scoped incidents."""
+    settings = get_settings()
+    ev_stmt = select(SecurityEvent).where(SecurityEvent.workspace_id == actor.workspace_id)
     if payload.date_from:
         ev_stmt = ev_stmt.where(SecurityEvent.event_timestamp >= payload.date_from)
     if payload.date_to:
         ev_stmt = ev_stmt.where(SecurityEvent.event_timestamp <= payload.date_to)
-    orm_events = list(db.scalars(ev_stmt.order_by(SecurityEvent.event_timestamp.asc())).all())
+    orm_events = list(
+        db.scalars(
+            ev_stmt.order_by(SecurityEvent.event_timestamp.asc()).limit(
+                settings.max_analysis_events_per_run
+            )
+        ).all()
+    )
     if not orm_events:
         return 0, 0, 0, 0, []
 
@@ -60,13 +68,14 @@ def run_attack_reconstruction(
             select(Detection)
             .options(joinedload(Detection.event_links))
             .where(
+                Detection.workspace_id == actor.workspace_id,
                 Detection.status.notin_(
                     [
                         DetectionStatus.BENIGN.value,
                         DetectionStatus.FALSE_POSITIVE.value,
                         DetectionStatus.SUPPRESSED.value,
                     ]
-                )
+                ),
             )
         ).unique().all()
     )
@@ -98,7 +107,8 @@ def run_attack_reconstruction(
         set(
             db.scalars(
                 select(Incident.reconstruction_fingerprint).where(
-                    Incident.reconstruction_fingerprint.in_([c.fingerprint for c in candidates])
+                    Incident.workspace_id == actor.workspace_id,
+                    Incident.reconstruction_fingerprint.in_([c.fingerprint for c in candidates]),
                 )
             ).all()
         )
@@ -106,7 +116,6 @@ def run_attack_reconstruction(
         else set()
     )
 
-    base_count = int(db.scalar(select(func.count(Incident.id))) or 0)
     year = datetime.now(UTC).year
     created_briefs: list[ReconstructedIncidentBrief] = []
     skipped = 0
@@ -115,9 +124,9 @@ def run_attack_reconstruction(
         if cand.fingerprint in existing_fps:
             skipped += 1
             continue
-        base_count += 1
-        code = f"INC-{year}-{base_count:04d}"
+        code = f"INC-{year}-{uuid4().hex[:6].upper()}"
         inc = Incident(
+            workspace_id=actor.workspace_id,
             incident_code=code,
             title=cand.title,
             summary=cand.summary,
@@ -180,6 +189,7 @@ def run_attack_reconstruction(
             db,
             action=EvidenceAction.ANALYZED,
             integrity_hash=digest,
+            workspace_id=actor.workspace_id,
             incident_id=inc.id,
             actor_id=actor.id,
             ip_address=ip_address,
@@ -212,6 +222,7 @@ def run_attack_reconstruction(
         action="RECONSTRUCTION_RUN",
         resource_type="attack_reconstruction",
         actor_id=actor.id,
+        workspace_id=actor.workspace_id,
         request_id=request_id,
         method="POST",
         path="/api/reconstruction/run",
@@ -232,6 +243,7 @@ def get_incident_timeline(
     db: Session,
     incident_id: UUID,
     *,
+    workspace_id: str = "default",
     event_type: str | None = None,
     severity: str | None = None,
     classification: str | None = None,
@@ -244,7 +256,7 @@ def get_incident_timeline(
             joinedload(Incident.incident_events).joinedload(IncidentEvent.event),
             joinedload(Incident.correlations),
         )
-        .where(Incident.id == incident_id)
+        .where(Incident.id == incident_id, Incident.workspace_id == workspace_id)
     )
     if inc is None:
         raise NotFoundError(f"Incident '{incident_id}' not found.")
@@ -317,9 +329,13 @@ def get_incident_timeline(
     )
 
 
-def get_incident_correlations(db: Session, incident_id: UUID) -> list[CorrelationEdgeRead]:
+def get_incident_correlations(
+    db: Session, incident_id: UUID, *, workspace_id: str = "default"
+) -> list[CorrelationEdgeRead]:
     inc = db.scalar(
-        select(Incident).options(joinedload(Incident.correlations)).where(Incident.id == incident_id)
+        select(Incident)
+        .options(joinedload(Incident.correlations))
+        .where(Incident.id == incident_id, Incident.workspace_id == workspace_id)
     )
     if inc is None:
         raise NotFoundError(f"Incident '{incident_id}' not found.")

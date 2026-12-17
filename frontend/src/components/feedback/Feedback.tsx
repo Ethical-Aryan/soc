@@ -4,30 +4,10 @@ import { Button } from '@/components/ui/Primitives';
 import { useVaultStore } from '@/services/useVaultStore';
 import { cn } from '@/utils/cn';
 
-/* ----------------------------- MockDataBanner ----------------------------- */
-export function MockDataNotice({ compact = false, text }: { compact?: boolean; text?: string }) {
-  return (
-    <div
-      className={cn(
-        'no-print flex items-center gap-2 border border-vg-amber-border bg-vg-amber-bg/70 text-vg-amber rounded-[2px]',
-        compact ? 'px-2 py-0.5 text-[10px] font-mono uppercase tracking-[0.06em]' : 'px-3 py-2 text-[11px]',
-      )}
-    >
-      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-      <span className={compact ? 'whitespace-nowrap' : ''}>
-        {text ??
-          (compact
-            ? 'MOCK DATA · NO BACKEND'
-            : 'Simulation mode — all telemetry, alerts, SHA-256 baselines, and incident correlations are synthetic mock fixtures. Backend integration is pending.')}
-      </span>
-    </div>
-  );
-}
-
 /* ----------------------------- EmptyState ----------------------------- */
 interface EmptyStateProps {
   title: string;
-  description: string;
+  description?: string;
   actionLabel?: string;
   onAction?: () => void;
   icon?: React.ReactNode;
@@ -40,7 +20,7 @@ export function EmptyState({ title, description, actionLabel, onAction, icon }: 
         {icon ?? <SearchX className="w-7 h-7" strokeWidth={1.5} />}
       </div>
       <h3 className="text-[13px] font-semibold text-vg-text">{title}</h3>
-      <p className="text-[12px] text-vg-text-muted mt-1 max-w-md">{description}</p>
+      {description && <p className="text-[12px] text-vg-text-muted mt-1 max-w-md">{description}</p>}
       {actionLabel && onAction && (
         <Button variant="secondary" size="sm" onClick={onAction} className="mt-4">
           {actionLabel}
@@ -196,12 +176,12 @@ export function ToastViewport() {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="no-print fixed bottom-4 right-4 z-[60] flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)]">
+    <div className="no-print pointer-events-none fixed bottom-4 right-4 z-[60] flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)]">
       {toasts.map((toast) => (
         <div
           key={toast.id}
           className={cn(
-            'flex items-start gap-2.5 p-3 bg-vg-surface border border-l-2 rounded-[2px]',
+            'pointer-events-auto flex items-start gap-2.5 p-3 bg-vg-surface border border-l-2 rounded-[2px]',
             toast.tone === 'emerald'
               ? 'border-vg-border-strong border-l-vg-emerald'
               : toast.tone === 'amber'

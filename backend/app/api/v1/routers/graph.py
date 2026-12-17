@@ -26,6 +26,7 @@ router = APIRouter(tags=["Attack Graph"])
 def _load_graph_payload(
     db: Session,
     *,
+    workspace_id: str = "default",
     incident_id: UUID | None = None,
     severity: str | None = None,
     date_from: datetime | None = None,
@@ -42,7 +43,7 @@ def _load_graph_payload(
                 joinedload(Incident.incident_events).joinedload(IncidentEvent.event),
                 joinedload(Incident.correlations),
             )
-            .where(Incident.id == incident_id)
+            .where(Incident.id == incident_id, Incident.workspace_id == workspace_id)
         )
         if inc is None:
             raise NotFoundError(f"Incident '{incident_id}' not found.")
@@ -74,7 +75,7 @@ def _load_graph_payload(
                 )
             )
     else:
-        stmt = select(SecurityEvent)
+        stmt = select(SecurityEvent).where(SecurityEvent.workspace_id == workspace_id)
         if severity:
             stmt = stmt.where(SecurityEvent.severity == severity)
         if date_from:
@@ -113,10 +114,11 @@ def get_global_graph(
     date_to: datetime | None = Query(default=None),
     max_nodes: int = Query(default=120, ge=10, le=300),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     return _load_graph_payload(
         db,
+        workspace_id=current_user.workspace_id,
         incident_id=incident_id,
         severity=severity,
         date_from=date_from,
@@ -134,10 +136,11 @@ def get_incident_graph(
     severity: str | None = Query(default=None),
     max_nodes: int = Query(default=120, ge=10, le=300),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     return _load_graph_payload(
         db,
+        workspace_id=current_user.workspace_id,
         incident_id=incident_id,
         severity=severity,
         max_nodes=max_nodes,
@@ -154,10 +157,11 @@ def export_graph(
     date_from: datetime | None = Query(default=None),
     date_to: datetime | None = Query(default=None),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> Response:
     payload = _load_graph_payload(
         db,
+        workspace_id=current_user.workspace_id,
         incident_id=incident_id,
         severity=severity,
         date_from=date_from,

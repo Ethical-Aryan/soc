@@ -66,6 +66,8 @@ class DetectionSummaryRead(BaseModel):
 
     id: UUID
     detection_id: str
+    detection_source: str = "deterministic"
+    anomaly_score: Decimal | None = None
     rule_code: str
     rule_name: str
     mitre_tactic: str
@@ -115,3 +117,30 @@ class UpdateDetectionStatusRequest(BaseModel):
 
     status: DetectionStatus
     rationale: str = Field(..., min_length=3, max_length=2000)
+
+
+class RunMlAnomalyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    log_file_id: UUID | None = None
+    window_seconds: int = Field(default=900, ge=60, le=86400)
+    anomaly_threshold: float = Field(default=0.52, ge=0.1, le=0.95)
+
+
+class RunMlAnomalyResponse(BaseModel):
+    events_scanned: int
+    windows_evaluated: int
+    new_anomalies: int
+    skipped_duplicates: int
+    model_version: str
+    anomalies: list[DetectionSummaryRead]
+
+
+class MlModelInfoResponse(BaseModel):
+    model_version: str
+    algorithm: str
+    training_policy: str
+    training_samples: int
+    contamination: float
+    feature_names: list[str]
+    trained_at: str

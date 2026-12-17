@@ -1,6 +1,6 @@
 """Pydantic v2 request and response schemas (zero secrets exposed)."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Generic, TypeVar
 from uuid import UUID
@@ -41,6 +41,7 @@ class HealthResponse(BaseModel):
     version: str
     database: str
     timestamp: datetime
+    components: dict[str, Any] = Field(default_factory=dict)
 
 
 # ----------------------------- Auth -----------------------------
@@ -53,6 +54,7 @@ class RegisterRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9._-]+$")
     full_name: str = Field(..., min_length=2, max_length=128)
     password: str = Field(..., min_length=8, max_length=128)
+    workspace_id: str | None = Field(default=None, min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9._-]+$")
 
 
 class LoginRequest(BaseModel):
@@ -68,6 +70,7 @@ class UserRead(ORMModel):
     username: str
     full_name: str
     role: UserRole
+    workspace_id: str = "default"
     is_active: bool
     last_login_at: datetime | None
     created_at: datetime
@@ -162,12 +165,15 @@ class SecurityEventRead(BaseModel):
 
     @classmethod
     def from_orm_event(cls, ev: Any) -> "SecurityEventRead":
+        ts = ev.event_timestamp
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=UTC)
         return cls(
             id=ev.id,
             event_id=ev.event_id,
             log_file_id=ev.log_file_id,
             line_number=ev.line_number,
-            timestamp=ev.event_timestamp,
+            timestamp=ts,
             source_ip=str(ev.src_ip) if ev.src_ip else None,
             destination_ip=str(ev.dst_ip) if ev.dst_ip else None,
             username=ev.username,
@@ -248,10 +254,31 @@ class IncidentSummaryRead(ORMModel):
     created_at: datetime
 
 
+class IncidentNoteRead(ORMModel):
+    id: UUID
+    incident_id: UUID
+    author_id: UUID | None
+    author_name: str
+    author_role: str
+    content: str
+    created_at: datetime
+
+
+class CreateIncidentNoteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    content: str = Field(..., min_length=2, max_length=4000)
+
+
+class UpdateIncidentStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: IncidentStatus
+
+
 class IncidentDetailRead(IncidentSummaryRead):
     rule: DetectionRuleRead | None = None
     linked_events: list[IncidentEventDetail] = Field(default_factory=list)
     evidence_records: list[EvidenceRecordRead] = Field(default_factory=list)
+    notes: list[IncidentNoteRead] = Field(default_factory=list)
 
 
 # ----------------------------- Reports -----------------------------
@@ -300,6 +327,64 @@ class DashboardStatsResponse(BaseModel):
     source_type_distribution: dict[str, int]
     top_source_ips: list[SourceIpBucket]
     recent_events: list[SecurityEventRead]
+
+
+# ----------------------------- Admin, Audit & Vault -----------------------------
+class AdminCreateUserRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr
+    username: str = Field(..., min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9._-]+$")
+    full_name: str = Field(..., min_length=2, max_length=128)
+    password: str = Field(..., min_length=8, max_length=128)
+    role: UserRole = UserRole.ANALYST
+    workspace_id: str | None = Field(default=None, min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9._-]+$")
+
+
+class AdminUpdateUserRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: UserRole | None = None
+    is_active: bool | None = None
+
+
+class AuditLogRead(ORMModel):
+    id: UUID
+    actor_id: UUID | None
+    action: str
+    resource_type: str
+    resource_id: str | None
+    outcome: str
+    request_id: str
+    method: str | None
+    path: str | None
+    status_code: int | None
+    ip_address: str | None
+    details: dict[str, Any]
+    occurred_at: datetime
+
+
+class VaultAssetRead(BaseModel):
+    id: str
+    hostname: str
+    ip_address: str | None
+    zone: str
+    role: str
+    status: str
+    risk_score: int
+    evidence_events: int
+    last_seen: datetime | None
+    integrity_hash: str
+    expected_hash: str
+    integrity_verified: bool
+
+
+class VaultOverviewResponse(BaseModel):
+    assets: list[VaultAssetRead]
+    total_evidence_files: int
+    verified_files: int
+    hash_mismatches: int
+    custody_entries_count: int
 
 
 # Re-export enum aliases used by routers

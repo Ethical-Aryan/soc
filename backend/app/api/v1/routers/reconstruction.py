@@ -68,11 +68,12 @@ def incident_timeline(
     ),
     stage: str | None = Query(default=None, max_length=48),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> IncidentTimelineResponse:
     return get_incident_timeline(
         db,
         incident_id,
+        workspace_id=current_user.workspace_id,
         event_type=event_type,
         severity=severity.value if severity else None,
         classification=classification,
@@ -88,6 +89,6 @@ def incident_timeline(
 def incident_correlations(
     incident_id: UUID,
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> list[CorrelationEdgeRead]:
-    return get_incident_correlations(db, incident_id)
+    return get_incident_correlations(db, incident_id, workspace_id=current_user.workspace_id)
