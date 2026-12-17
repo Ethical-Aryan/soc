@@ -1,0 +1,4 @@
+timestamp,hostname,username,process_name,action,status,severity
+2026-12-16T00:46:18Z,dmz-bastion-01,svc_deploy,sudo,sudo_root_shell,success,critical
+2026-12-16T00:48:02Z,dmz-bastion-01,root,systemd,service_restart,success,low
+2026-12-16T00:51:15Z,dmz-bastion-01,root,auditd,rule_tamper_attempt,failure,high

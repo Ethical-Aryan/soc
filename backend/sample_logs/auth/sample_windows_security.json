@@ -1,0 +1,47 @@
+[
+  {
+    "TimeCreated": "2026-12-16T01:09:51Z",
+    "EventID": 4625,
+    "Computer": "AUTH-DC-01.CORP",
+    "SubjectUserName": "adm_vault_ops",
+    "IpAddress": "10.14.1.10",
+    "destination_ip": "10.14.2.15",
+    "protocol": "SMB",
+    "status": "failure",
+    "severity": "medium"
+  },
+  {
+    "TimeCreated": "2026-12-16T01:10:02Z",
+    "EventID": 4672,
+    "Computer": "auth-dc-01",
+    "SubjectUserName": "adm_vault_ops",
+    "IpAddress": "10.14.1.10",
+    "destination_ip": "10.14.2.15",
+    "protocol": "SMB",
+    "PrivilegeList": "SeDebugPrivilege SeBackupPrivilege"
+  },
+  {
+    "TimeCreated": "2026-12-16T01:10:02Z",
+    "EventID": 4672,
+    "Computer": "auth-dc-01",
+    "SubjectUserName": "adm_vault_ops",
+    "IpAddress": "10.14.1.10",
+    "destination_ip": "10.14.2.15",
+    "protocol": "SMB",
+    "PrivilegeList": "SeDebugPrivilege SeBackupPrivilege"
+  },
+  {
+    "TimeCreated": "2026-12-16T02:41:02Z",
+    "EventID": 4698,
+    "Computer": "auth-dc-01",
+    "SubjectUserName": "adm_vault_ops",
+    "TaskName": "\\SystemUpdateCheck",
+    "severity": "high"
+  },
+  {
+    "EventID": 4624,
+    "Computer": "auth-dc-01",
+    "SubjectUserName": "missing_timestamp_row",
+    "IpAddress": "10.14.1.10"
+  }
+]

@@ -1,0 +1,9 @@
+timestamp,source_ip,destination_ip,username,hostname,action,status,severity,protocol
+2026-12-16T00:14:21Z,198.51.100.42,10.14.1.10,svc_deploy,dmz-bastion-01.corp,ssh_login,failed,medium,SSH
+2026-12-16T00:14:26Z,198.51.100.42,10.14.1.10,svc_deploy,dmz-bastion-01.corp,ssh_login,failed,medium,SSH
+2026-12-16T00:14:26Z,198.51.100.42,10.14.1.10,svc_deploy,dmz-bastion-01.corp,ssh_login,failed,medium,SSH
+2026-12-16T00:21:05+00:00,198.51.100.42,10.14.1.10,SVC_DEPLOY,DMZ-BASTION-01.,ssh_login,accepted,high,SSH
+2026-12-16T00:25:10Z,203.0.113.17,10.14.1.10,,dmz-bastion-01,mfa_challenge,failure,medium,HTTPS
+2026-12-16T00:29:44Z,999.10.10.1,10.14.1.10,bad_ip_user,dmz-bastion-01,ssh_login,failed,low,SSH
+not-a-timestamp,198.51.100.42,10.14.1.10,bad_ts_user,dmz-bastion-01,ssh_login,failed,low,SSH
+2026-12-16T00:31:00Z,198.51.100.90,10.14.1.10,=cmd|'/C calc'!A0,dmz-bastion-01,ssh_login,blocked,high,SSH

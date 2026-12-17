@@ -1,0 +1,31 @@
+[
+  {
+    "timestamp": "2026-12-16T00:32:44Z",
+    "client_ip": "203.0.113.17",
+    "destination_ip": "10.14.1.24",
+    "hostname": "web-gw-01",
+    "http_method": "GET",
+    "http_path": "/api/v1/export?file=../../../../etc/shadow",
+    "http_status": 403,
+    "user_agent": "curl/8.5.0"
+  },
+  {
+    "timestamp": "2026-12-16T02:18:11Z",
+    "client_ip": "198.51.100.74",
+    "destination_ip": "10.14.1.24",
+    "hostname": "web-gw-01",
+    "http_method": "GET",
+    "http_path": "/search?q=' UNION SELECT version()--",
+    "http_status": 400,
+    "user_agent": "sqlmap/1.8"
+  },
+  {
+    "timestamp": "2026-12-16T02:20:00Z",
+    "client_ip": "10.14.0.5",
+    "destination_ip": "10.14.1.24",
+    "hostname": "web-gw-01",
+    "http_method": "GET",
+    "http_path": "/health",
+    "http_status": 200
+  }
+]

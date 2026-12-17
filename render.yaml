@@ -1,0 +1,58 @@
+databases:
+  - name: vaultguard-db
+    databaseName: vaultguard
+    user: vaultguard
+    plan: free
+    region: oregon
+
+services:
+  - type: web
+    name: vaultguard-api
+    runtime: docker
+    dockerfilePath: ./infra/docker/backend.Dockerfile
+    dockerContext: .
+    region: oregon
+    plan: free
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: APP_NAME
+        value: VAULTGUARD
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: "false"
+      - key: ENABLE_API_DOCS
+        value: "false"
+      - key: ALLOW_SELF_REGISTRATION
+        value: "false"
+      - key: LOG_LEVEL
+        value: INFO
+      - key: DATABASE_URL
+        fromDatabase:
+          name: vaultguard-db
+          property: connectionString
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: JWT_ALGORITHM
+        value: HS256
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false # Set to exact Vercel HTTPS origin, e.g. https://vaultguard.vercel.app
+      - key: RATE_LIMIT_ENABLED
+        value: "true"
+      - key: RATE_LIMIT_LOGIN_PER_MINUTE
+        value: "10"
+      - key: RATE_LIMIT_UPLOAD_PER_MINUTE
+        value: "20"
+      - key: RATE_LIMIT_DEFAULT_PER_MINUTE
+        value: "120"
+      - key: EVIDENCE_STORAGE_DIR
+        value: /tmp/vaultguard/evidence
+      - key: REPORTS_STORAGE_DIR
+        value: /tmp/vaultguard/reports
+      - key: AI_PROVIDER
+        value: none
+      - key: AI_API_KEY
+        sync: false
+      - key: SENTRY_DSN
+        sync: false

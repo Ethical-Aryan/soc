@@ -1,0 +1,6 @@
+Dec 16 00:14:21 dmz-bastion-01 sshd[18422]: Failed password for svc_deploy from 198.51.100.42 port 49810 ssh2
+Dec 16 00:14:26 dmz-bastion-01 sshd[18422]: Failed password for svc_deploy from 198.51.100.42 port 49811 ssh2
+Dec 16 00:14:32 dmz-bastion-01 sshd[18422]: Failed password for svc_deploy from 198.51.100.42 port 49812 ssh2
+Dec 16 00:14:40 dmz-bastion-01 sshd[18422]: Failed password for svc_deploy from 198.51.100.42 port 49813 ssh2
+Dec 16 00:21:05 dmz-bastion-01 sshd[19011]: Accepted password for svc_deploy from 198.51.100.42 port 50114 ssh2
+Dec 16 00:46:18 dmz-bastion-01 sudo: svc_deploy : TTY=pts/1 ; PWD=/tmp ; USER=root ; COMMAND=/usr/bin/python3 -c import pty

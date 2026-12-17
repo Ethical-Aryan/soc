@@ -1,0 +1,207 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+@theme {
+  /* Core matte SOC surfaces */
+  --color-vg-void: #080a0c;
+  --color-vg-surface: #0d1115;
+  --color-vg-panel: #11161c;
+  --color-vg-elevated: #161c24;
+  --color-vg-hover: #1b222c;
+
+  /* Crisp structural borders */
+  --color-vg-border: #202832;
+  --color-vg-border-strong: #2c3644;
+  --color-vg-border-focus: #3e4d61;
+
+  /* Typography colors */
+  --color-vg-text: #e8edf2;
+  --color-vg-text-secondary: #9aa6b5;
+  --color-vg-text-muted: #6c798a;
+  --color-vg-text-dim: #4c5766;
+
+  /* Primary Accent: Emerald */
+  --color-vg-emerald: #10b981;
+  --color-vg-emerald-bright: #34d399;
+  --color-vg-emerald-dim: #059669;
+  --color-vg-emerald-bg: #0a211b;
+  --color-vg-emerald-border: #144d3d;
+
+  /* Critical: Red */
+  --color-vg-critical: #ef4444;
+  --color-vg-critical-dim: #dc2626;
+  --color-vg-critical-bg: #231113;
+  --color-vg-critical-border: #5c1f23;
+
+  /* Warning: Amber */
+  --color-vg-amber: #f59e0b;
+  --color-vg-amber-dim: #d97706;
+  --color-vg-amber-bg: #221a0b;
+  --color-vg-amber-border: #5c4113;
+
+  /* Typography families */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: var(--color-vg-void);
+    color: var(--color-vg-text);
+    font-family: var(--font-sans);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  * {
+    border-color: var(--color-vg-border);
+  }
+
+  /* Tabular numerals for telemetry alignment */
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Crisp dark scrollbars */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0a0d11;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #252f3c;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #334052;
+  }
+
+  /* Focus ring discipline */
+  :focus-visible {
+    outline: 1px solid var(--color-vg-emerald);
+    outline-offset: 1px;
+  }
+}
+
+/* React Flow enterprise dark overrides */
+.react-flow {
+  background-color: #090c0f;
+}
+.react-flow__controls {
+  box-shadow: none !important;
+  border: 1px solid #242e3b !important;
+  background: #11161c !important;
+  border-radius: 2px !important;
+}
+.react-flow__controls-button {
+  background: #11161c !important;
+  border-bottom: 1px solid #202832 !important;
+  color: #9aa6b5 !important;
+  fill: #9aa6b5 !important;
+  width: 28px !important;
+  height: 28px !important;
+}
+.react-flow__controls-button:hover {
+  background: #1b222c !important;
+  color: #10b981 !important;
+  fill: #10b981 !important;
+}
+.react-flow__controls-button:last-child {
+  border-bottom: none !important;
+}
+.react-flow__minimap {
+  background-color: #0d1115 !important;
+  border: 1px solid #242e3b !important;
+  border-radius: 2px !important;
+}
+.react-flow__attribution {
+  background: #0d1115 !important;
+  color: #4c5766 !important;
+  font-size: 9px !important;
+  border-top: 1px solid #1c242e;
+  border-left: 1px solid #1c242e;
+}
+.react-flow__attribution a {
+  color: #6c798a !important;
+}
+.react-flow__edge-textbg {
+  fill: #0d1115 !important;
+}
+.react-flow__edge-text {
+  fill: #9aa6b5 !important;
+  font-family: var(--font-mono) !important;
+  font-size: 10px !important;
+}
+
+/* Recharts dark matte tweaks */
+.recharts-default-tooltip {
+  background-color: #0d1115 !important;
+  border: 1px solid #2c3644 !important;
+  border-radius: 2px !important;
+}
+.recharts-cartesian-grid-horizontal line,
+.recharts-cartesian-grid-vertical line {
+  stroke: #1a222b;
+}
+
+/* Subtle tactical grid texture for login & vault canvases (no gradients/glows) */
+.soc-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(38, 49, 62, 0.25) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(38, 49, 62, 0.25) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+/* Compact SOC table density mode */
+[data-density="compact"] table tbody td {
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+}
+
+/* Skeleton shimmer (matte flat pulse) */
+@keyframes vg-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.85; }
+}
+.vg-skeleton {
+  background-color: #19212a;
+  animation: vg-pulse 1.4s ease-in-out infinite;
+}
+
+/* Formal light-paper print stylesheet for Forensic Reports */
+@media print {
+  html,
+  body,
+  #root,
+  main,
+  .print-flow-reset {
+    background: #ffffff !important;
+    color: #111827 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-document {
+    background: #ffffff !important;
+    color: #111827 !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+  }
+  .print-document * {
+    color: #111827 !important;
+    border-color: #d1d5db !important;
+    background: transparent !important;
+  }
+  .print-badge {
+    border: 1px solid #374151 !important;
+    padding: 1px 6px !important;
+  }
+}

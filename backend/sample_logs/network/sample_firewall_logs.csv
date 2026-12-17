@@ -1,0 +1,8 @@
+timestamp,source_ip,source_port,destination_ip,destination_port,protocol,action,status,severity,hostname
+2026-12-16T00:08:14Z,198.51.100.42,54210,10.14.1.10,22,TCP,ALLOW,success,low,edge-fw-core
+2026-12-16T00:08:16Z,198.51.100.42,54211,10.14.1.10,3389,TCP,DENY,blocked,medium,edge-fw-core
+2026-12-16T01:28:09Z,10.14.2.15,53018,10.14.8.10,5432,TCP,ALLOW,success,medium,edge-fw-core
+2026-12-16T01:54:40Z,10.14.8.10,48210,192.0.2.88,443,TCP,ALLOW,success,critical,edge-fw-core
+2026-12-16T01:54:40Z,10.14.8.10,48210,192.0.2.88,443,TCP,ALLOW,success,critical,edge-fw-core
+2026-12-16T02:01:00Z,198.51.100.42,99999,10.14.1.10,443,TCP,DROP,blocked,low,edge-fw-core
+2026-12-16T02:05:12Z,203.0.113.17,44102,10.14.1.24,443,TCP,DROP,blocked,medium,
