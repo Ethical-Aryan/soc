@@ -39,6 +39,8 @@ def db_and_client(
     monkeypatch.setenv("REPORTS_STORAGE_DIR", str(tmp_path / "reports"))
     monkeypatch.setenv("ALLOW_SELF_REGISTRATION", "true")
     monkeypatch.setenv("ENABLE_API_DOCS", "true")
+    monkeypatch.setenv("AI_PROVIDER", "none")
+    monkeypatch.setenv("AI_API_KEY", "")
 
     from app.core.config import get_settings
     from app.core.rate_limit import rate_limiter

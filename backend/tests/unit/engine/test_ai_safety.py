@@ -238,3 +238,71 @@ def test_provider_timeout_and_invalid_json_degrade_to_deterministic_fallback(mon
 
     # Lexical retrieval retains deterministic scoring even when MiniLM optional package is absent
     assert _optional_semantic_scores("ssh brute force", ["Failed SSH login"]) == {}
+
+
+def test_groq_key_works_via_gemini_setting_and_parses_fenced_json(monkeypatch):
+    captured = {}
+
+    class GroqResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '```json\n{"answer_summary":"SSH failures observed","confidence_assessment":"medium","extra_key":"ignored","cited_event_ids":[]}\n```'
+                        }
+                    }
+                ]
+            }
+
+    class DummyGroqClient:
+        def __init__(self, timeout=None):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            captured["url"] = url
+            captured["headers"] = headers or {}
+            captured["body"] = json or {}
+            return GroqResp()
+
+    monkeypatch.setattr("app.services.ai_assistant.provider.httpx.Client", DummyGroqClient)
+    settings = Settings(
+        _env_file=None,
+        database_url="postgresql+psycopg://vg:vg@localhost:5432/vaultguard",
+        jwt_secret_key="0123456789abcdef0123456789abcdef",
+        ai_provider="gemini",
+        ai_api_key="gsk_test_groq_secret_value",
+    )
+    ctx = RetrievedContext(
+        question="Summarize",
+        incident_id=None,
+        incident_code=None,
+        incident_title=None,
+        incident_summary=None,
+        observed_stages=[],
+        affected_users=[],
+        affected_hosts=[],
+        affected_resources=[],
+        missing_evidence=[],
+        uncertain_links_count=0,
+        events=[],
+        detections=[],
+        injection_flags=[],
+    )
+    draft, provider_used, model_used, used_external = call_llm_provider(ctx, settings)
+    assert used_external is True
+    assert provider_used == "groq"
+    assert model_used == "openai/gpt-oss-120b"
+    assert captured["url"] == "https://api.groq.com/openai/v1/chat/completions"
+    assert captured["headers"].get("Authorization") == "Bearer gsk_test_groq_secret_value"
+    assert draft.answer_summary == "SSH failures observed"
+    assert draft.confidence_assessment == "moderate"

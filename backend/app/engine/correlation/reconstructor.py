@@ -462,15 +462,18 @@ def reconstruct_incidents(
                 )
             dq_h.append(b)
 
-    # Group connected components
+    # Group connected components and incident edges in O(V + E)
     clusters: dict[str, list[EventRecord]] = defaultdict(list)
     for ev in candidate_events:
         clusters[uf.find(ev.db_id)].append(ev)
 
+    edges_by_comp: dict[str, list[CorrelationEdge]] = defaultdict(list)
+    for edge in edges_map.values():
+        edges_by_comp[uf.find(edge.source_event_db_id)].append(edge)
+
     incidents: list[ReconstructedIncidentCandidate] = []
-    for comp_events in clusters.values():
+    for root, comp_events in clusters.items():
         comp_events.sort(key=lambda e: (e.timestamp, e.event_id))
-        comp_ids = {e.db_id for e in comp_events}
         comp_dets = {
             d.detection_id: d
             for e in comp_events
@@ -480,11 +483,7 @@ def reconstruct_incidents(
         if not comp_dets and len(comp_events) < 2:
             continue
 
-        comp_edges = [
-            edge
-            for edge in edges_map.values()
-            if edge.source_event_db_id in comp_ids and edge.target_event_db_id in comp_ids
-        ]
+        comp_edges = edges_by_comp.get(root, [])
         uncertain_ev_ids = {
             eid
             for edge in comp_edges
