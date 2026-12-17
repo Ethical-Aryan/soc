@@ -577,7 +577,7 @@ export function DetectionsPage() {
                 {selectedDetail.evidence_events.map(({ role, event }) => (
                   <div
                     key={event.id}
-                    className="p-2.5 border border-vg-border-strong bg-[#050709] rounded-[2px]"
+                    className="p-2.5 border border-[#2dd4bf]/20 bg-[#020606] rounded-xl"
                   >
                     <div className="flex items-center justify-between text-[10px] font-mono text-vg-text-muted mb-1">
                       <span>

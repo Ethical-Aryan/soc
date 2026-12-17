@@ -15,12 +15,12 @@ interface EmptyStateProps {
 
 export function EmptyState({ title, description, actionLabel, onAction, icon }: EmptyStateProps) {
   return (
-    <div className="flex flex-col items-center justify-center py-12 px-4 text-center border border-dashed border-vg-border-strong bg-vg-void/60 rounded-[2px]">
-      <div className="text-vg-text-dim mb-3">
-        {icon ?? <SearchX className="w-7 h-7" strokeWidth={1.5} />}
+    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-white/[0.12] bg-[#040b0b]/60 px-4 py-12 text-center">
+      <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-white/[0.07] bg-white/[0.02] text-vg-text-dim">
+        {icon ?? <SearchX className="h-6 w-6" strokeWidth={1.5} />}
       </div>
       <h3 className="text-[13px] font-semibold text-vg-text">{title}</h3>
-      {description && <p className="text-[12px] text-vg-text-muted mt-1 max-w-md">{description}</p>}
+      {description && <p className="mt-1 max-w-md text-[12px] text-vg-text-muted">{description}</p>}
       {actionLabel && onAction && (
         <Button variant="secondary" size="sm" onClick={onAction} className="mt-4">
           {actionLabel}
@@ -32,7 +32,7 @@ export function EmptyState({ title, description, actionLabel, onAction, icon }: 
 
 /* ----------------------------- Skeletons ----------------------------- */
 export function SkeletonBlock({ className }: { className?: string }) {
-  return <div className={cn('vg-skeleton rounded-[2px]', className)} />;
+  return <div className={cn('vg-skeleton rounded-xl', className)} />;
 }
 
 export function TableSkeleton({ rows = 6 }: { rows?: number }) {
@@ -49,18 +49,18 @@ export function TableSkeleton({ rows = 6 }: { rows?: number }) {
 export function DashboardSkeleton() {
   return (
     <div className="space-y-5">
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {Array.from({ length: 4 }).map((_, i) => (
-          <SkeletonBlock key={i} className="h-24 w-full" />
+          <SkeletonBlock key={i} className="h-28 w-full rounded-2xl" />
         ))}
       </div>
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-        <SkeletonBlock className="h-72 xl:col-span-2" />
-        <SkeletonBlock className="h-72" />
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+        <SkeletonBlock className="h-72 rounded-2xl xl:col-span-2" />
+        <SkeletonBlock className="h-72 rounded-2xl" />
       </div>
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-        <SkeletonBlock className="h-64" />
-        <SkeletonBlock className="h-64 xl:col-span-2" />
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+        <SkeletonBlock className="h-64 rounded-2xl" />
+        <SkeletonBlock className="h-64 rounded-2xl xl:col-span-2" />
       </div>
     </div>
   );
@@ -97,34 +97,34 @@ export function DetailDrawer({
 
   if (!open) return null;
   return (
-    <div className="no-print fixed inset-0 z-50 flex justify-end bg-black/70">
+    <div className="no-print fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-sm">
       <div className="flex-1" onClick={onClose} aria-hidden="true" />
       <aside
         role="dialog"
         aria-modal="true"
         aria-label={title}
         className={cn(
-          'w-full bg-vg-surface border-l border-vg-border-strong h-full flex flex-col',
+          'flex h-full w-full flex-col border-l border-[#2dd4bf]/20 bg-[#050d0d]/95 backdrop-blur-xl',
           widthClass,
         )}
       >
-        <header className="flex items-start justify-between gap-3 px-5 py-4 border-b border-vg-border bg-vg-void shrink-0">
+        <header className="flex shrink-0 items-start justify-between gap-3 border-b border-white/[0.06] bg-[#030808]/80 px-5 py-4">
           <div className="min-w-0">
             {eyebrow && (
-              <div className="text-[10px] font-mono uppercase tracking-[0.12em] text-vg-emerald mb-1">
+              <div className="mb-1 font-mono text-[10px] uppercase tracking-[0.12em] text-vg-emerald-bright">
                 {eyebrow}
               </div>
             )}
-            <h2 className="text-[15px] font-semibold text-vg-text break-words">{title}</h2>
+            <h2 className="break-words text-[15px] font-semibold text-vg-text">{title}</h2>
             {subtitle && (
-              <p className="text-[11px] text-vg-text-muted font-mono mt-0.5 break-all">{subtitle}</p>
+              <p className="mt-0.5 break-all font-mono text-[11px] text-vg-text-muted">{subtitle}</p>
             )}
           </div>
           <Button variant="ghost" size="xs" onClick={onClose} aria-label="Close panel">
-            <X className="w-4 h-4" />
+            <X className="h-4 w-4" />
           </Button>
         </header>
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">{children}</div>
+        <div className="flex-1 space-y-5 overflow-y-auto p-5">{children}</div>
       </aside>
     </div>
   );
@@ -151,15 +151,15 @@ export function ModalDialog({ open, onClose, title, subtitle, children }: ModalD
 
   if (!open) return null;
   return (
-    <div className="no-print fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75">
-      <div className="w-full max-w-lg bg-vg-surface border border-vg-border-strong rounded-[2px]">
-        <header className="flex items-start justify-between gap-3 px-5 py-3.5 border-b border-vg-border bg-vg-void">
+    <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+      <div className="vg-glass-card w-full max-w-lg overflow-hidden rounded-2xl">
+        <header className="flex items-start justify-between gap-3 border-b border-white/[0.06] bg-[#040a0a]/80 px-5 py-4">
           <div>
             <h2 className="text-[14px] font-semibold text-vg-text">{title}</h2>
-            {subtitle && <p className="text-[11px] text-vg-text-muted mt-0.5">{subtitle}</p>}
+            {subtitle && <p className="mt-0.5 text-[11px] text-vg-text-muted">{subtitle}</p>}
           </div>
           <Button variant="ghost" size="xs" onClick={onClose} aria-label="Close dialog">
-            <X className="w-4 h-4" />
+            <X className="h-4 w-4" />
           </Button>
         </header>
         <div className="p-5">{children}</div>
@@ -176,46 +176,46 @@ export function ToastViewport() {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="no-print pointer-events-none fixed bottom-4 right-4 z-[60] flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)]">
+    <div className="no-print pointer-events-none fixed bottom-4 right-4 z-[60] flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2">
       {toasts.map((toast) => (
         <div
           key={toast.id}
           className={cn(
-            'pointer-events-auto flex items-start gap-2.5 p-3 bg-vg-surface border border-l-2 rounded-[2px]',
+            'pointer-events-auto flex items-start gap-2.5 rounded-xl border bg-[#061111]/95 p-3 backdrop-blur-xl shadow-xl',
             toast.tone === 'emerald'
-              ? 'border-vg-border-strong border-l-vg-emerald'
+              ? 'border-[#2dd4bf]/30'
               : toast.tone === 'amber'
-                ? 'border-vg-amber-border border-l-vg-amber'
+                ? 'border-vg-amber-border'
                 : toast.tone === 'critical'
-                  ? 'border-vg-critical-border border-l-vg-critical'
-                  : 'border-vg-border-strong border-l-vg-text-muted',
+                  ? 'border-vg-critical-border'
+                  : 'border-white/[0.12]',
           )}
         >
           {toast.tone === 'emerald' ? (
-            <CheckCircle2 className="w-4 h-4 text-vg-emerald shrink-0 mt-0.5" />
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-vg-emerald-bright" />
           ) : toast.tone === 'amber' || toast.tone === 'critical' ? (
             <AlertTriangle
               className={cn(
-                'w-4 h-4 shrink-0 mt-0.5',
+                'mt-0.5 h-4 w-4 shrink-0',
                 toast.tone === 'critical' ? 'text-vg-critical' : 'text-vg-amber',
               )}
             />
           ) : (
-            <Info className="w-4 h-4 text-vg-text-secondary shrink-0 mt-0.5" />
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-vg-text-secondary" />
           )}
           <div className="min-w-0 flex-1">
             <div className="text-[12px] font-medium text-vg-text">{toast.title}</div>
             {toast.detail && (
-              <div className="text-[11px] text-vg-text-muted mt-0.5">{toast.detail}</div>
+              <div className="mt-0.5 text-[11px] text-vg-text-muted">{toast.detail}</div>
             )}
           </div>
           <button
             type="button"
             onClick={() => dismiss(toast.id)}
-            className="text-vg-text-muted hover:text-vg-text cursor-pointer"
+            className="cursor-pointer text-vg-text-muted hover:text-vg-text"
             aria-label="Dismiss notification"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
       ))}

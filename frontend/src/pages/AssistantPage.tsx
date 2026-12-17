@@ -381,7 +381,7 @@ export function AssistantPage() {
               <div className="text-[10px] uppercase text-vg-text-muted mb-1">
                 Sanitized Log Excerpt (Untrusted Data)
               </div>
-              <pre className="p-3 bg-[#050709] border border-vg-border-strong text-vg-emerald-bright whitespace-pre-wrap break-all rounded-[2px]">
+              <pre className="p-3 bg-[#020606] border border-[#2dd4bf]/20 text-vg-emerald-bright whitespace-pre-wrap break-all rounded-xl">
                 {activeCitation.raw_excerpt}
               </pre>
             </div>

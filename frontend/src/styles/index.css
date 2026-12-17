@@ -2,42 +2,42 @@
 @import "@xyflow/react/dist/style.css";
 
 @theme {
-  /* Core matte SOC surfaces */
-  --color-vg-void: #080a0c;
-  --color-vg-surface: #0d1115;
-  --color-vg-panel: #11161c;
-  --color-vg-elevated: #161c24;
-  --color-vg-hover: #1b222c;
+  /* Core obsidian SOC surfaces */
+  --color-vg-void: #030808;
+  --color-vg-surface: #060e0e;
+  --color-vg-panel: #081212;
+  --color-vg-elevated: #0d1a19;
+  --color-vg-hover: #122322;
 
-  /* Crisp structural borders */
-  --color-vg-border: #202832;
-  --color-vg-border-strong: #2c3644;
-  --color-vg-border-focus: #3e4d61;
+  /* Hairline teal-slate structural borders */
+  --color-vg-border: #162827;
+  --color-vg-border-strong: #213c3a;
+  --color-vg-border-focus: #2dd4bf;
 
   /* Typography colors */
-  --color-vg-text: #e8edf2;
-  --color-vg-text-secondary: #9aa6b5;
-  --color-vg-text-muted: #6c798a;
-  --color-vg-text-dim: #4c5766;
+  --color-vg-text: #eef7f6;
+  --color-vg-text-secondary: #9bb5b2;
+  --color-vg-text-muted: #67827f;
+  --color-vg-text-dim: #465d5a;
 
-  /* Primary Accent: Emerald */
-  --color-vg-emerald: #10b981;
-  --color-vg-emerald-bright: #34d399;
-  --color-vg-emerald-dim: #059669;
-  --color-vg-emerald-bg: #0a211b;
-  --color-vg-emerald-border: #144d3d;
+  /* Primary Accent: Luminous Teal / Emerald */
+  --color-vg-emerald: #2dd4bf;
+  --color-vg-emerald-bright: #5eead4;
+  --color-vg-emerald-dim: #0d9488;
+  --color-vg-emerald-bg: #07201e;
+  --color-vg-emerald-border: #17524c;
 
   /* Critical: Red */
-  --color-vg-critical: #ef4444;
+  --color-vg-critical: #f87171;
   --color-vg-critical-dim: #dc2626;
-  --color-vg-critical-bg: #231113;
-  --color-vg-critical-border: #5c1f23;
+  --color-vg-critical-bg: #241013;
+  --color-vg-critical-border: #612026;
 
   /* Warning: Amber */
-  --color-vg-amber: #f59e0b;
+  --color-vg-amber: #fbbf24;
   --color-vg-amber-dim: #d97706;
-  --color-vg-amber-bg: #221a0b;
-  --color-vg-amber-border: #5c4113;
+  --color-vg-amber-bg: #221908;
+  --color-vg-amber-border: #5c4112;
 
   /* Typography families */
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -53,122 +53,250 @@
     color: var(--color-vg-text);
     font-family: var(--font-sans);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    scroll-behavior: smooth;
   }
 
   * {
     border-color: var(--color-vg-border);
   }
 
-  /* Tabular numerals for telemetry alignment */
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
 
-  /* Crisp dark scrollbars */
+  /* Crisp dark obsidian scrollbars */
   ::-webkit-scrollbar {
     width: 8px;
     height: 8px;
   }
   ::-webkit-scrollbar-track {
-    background: #0a0d11;
+    background: #040a0a;
   }
   ::-webkit-scrollbar-thumb {
-    background: #252f3c;
+    background: #1a3130;
+    border-radius: 999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #334052;
+    background: #274a47;
   }
 
   /* Focus ring discipline */
   :focus-visible {
     outline: 1px solid var(--color-vg-emerald);
-    outline-offset: 1px;
+    outline-offset: 2px;
   }
 }
 
-/* React Flow enterprise dark overrides */
+/* ---------- Obsidian Atmospheric Effects ---------- */
+
+/* Volumetric twin teal spotlights fanning from top corners */
+.vg-hero-rays {
+  position: relative;
+  background-color: #030808;
+  background-image:
+    radial-gradient(ellipse 60% 42% at 50% -6%, rgba(45, 212, 191, 0.16), transparent 68%),
+    conic-gradient(from 132deg at 4% -12%, rgba(45, 212, 191, 0.22) 0deg, rgba(16, 185, 129, 0.08) 12deg, transparent 28deg, transparent 360deg),
+    conic-gradient(from 200deg at 96% -12%, transparent 0deg, rgba(16, 185, 129, 0.08) 14deg, rgba(45, 212, 191, 0.22) 28deg, transparent 42deg, transparent 360deg);
+}
+
+/* Subtle top ambient wash for authenticated workspace shell */
+.vg-app-ambient {
+  background-color: #030808;
+  background-image:
+    radial-gradient(ellipse 55% 28% at 50% -10%, rgba(45, 212, 191, 0.085), transparent 72%),
+    radial-gradient(circle at 8% 0%, rgba(16, 185, 129, 0.05), transparent 40%);
+}
+
+/* Subtle tactical dot matrix texture */
+.vg-dot-grid {
+  background-image: radial-gradient(rgba(94, 234, 212, 0.11) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.soc-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(45, 212, 191, 0.055) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(45, 212, 191, 0.055) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+/* Glassmorphic obsidian card with luminous top hairline */
+.vg-glass-card {
+  background: linear-gradient(180deg, rgba(13, 33, 32, 0.62) 0%, rgba(6, 14, 14, 0.94) 55%, rgba(4, 10, 10, 0.97) 100%);
+  border: 1px solid rgba(94, 234, 212, 0.14);
+  box-shadow:
+    inset 0 1px 0 rgba(94, 234, 212, 0.16),
+    0 16px 40px -24px rgba(0, 0, 0, 0.9);
+}
+
+.vg-glass-card-hover {
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+.vg-glass-card-hover:hover {
+  border-color: rgba(94, 234, 212, 0.3);
+  box-shadow:
+    inset 0 1px 0 rgba(94, 234, 212, 0.28),
+    0 0 32px -16px rgba(45, 212, 191, 0.28),
+    0 20px 48px -26px rgba(0, 0, 0, 0.95);
+}
+
+/* Glowing hero command console bezel */
+.vg-preview-glow {
+  background: linear-gradient(180deg, rgba(12, 32, 31, 0.78) 0%, rgba(4, 11, 11, 0.96) 35%, rgba(3, 8, 8, 0.99) 100%);
+  border: 1px solid rgba(94, 234, 212, 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(153, 246, 228, 0.3),
+    0 -14px 60px -20px rgba(45, 212, 191, 0.25),
+    0 32px 90px -24px rgba(0, 0, 0, 0.95);
+}
+
+/* Radiant mint-teal primary CTA button */
+.vg-cta-glow {
+  background: linear-gradient(135deg, #5eead4 0%, #2dd4bf 52%, #10b981 100%);
+  color: #021411;
+  border: 1px solid rgba(153, 246, 228, 0.55);
+  box-shadow:
+    0 0 24px -4px rgba(45, 212, 191, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+.vg-cta-glow:hover:not(:disabled) {
+  filter: brightness(1.07);
+  box-shadow:
+    0 0 32px -2px rgba(94, 234, 212, 0.62),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+
+/* Glass secondary pill button */
+.vg-btn-glass {
+  background: rgba(13, 30, 29, 0.55);
+  color: #eef7f6;
+  border: 1px solid rgba(94, 234, 212, 0.18);
+  backdrop-filter: blur(8px);
+}
+.vg-btn-glass:hover:not(:disabled) {
+  background: rgba(20, 46, 44, 0.72);
+  border-color: rgba(94, 234, 212, 0.34);
+}
+
+/* Subtle section eyebrow badge */
+.vg-eyebrow-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.3rem 0.75rem;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: #99f6e4;
+  background: rgba(13, 42, 39, 0.62);
+  border: 1px solid rgba(94, 234, 212, 0.22);
+  box-shadow: inset 0 1px 0 rgba(153, 246, 228, 0.18);
+}
+
+/* React Flow obsidian dark overrides */
 .react-flow {
-  background-color: #090c0f;
+  background-color: #040a0a;
 }
 .react-flow__controls {
-  box-shadow: none !important;
-  border: 1px solid #242e3b !important;
-  background: #11161c !important;
-  border-radius: 2px !important;
+  box-shadow: 0 8px 24px -12px rgba(0, 0, 0, 0.8) !important;
+  border: 1px solid rgba(94, 234, 212, 0.18) !important;
+  background: rgba(8, 18, 18, 0.92) !important;
+  border-radius: 10px !important;
+  overflow: hidden;
+  backdrop-filter: blur(8px);
 }
 .react-flow__controls-button {
-  background: #11161c !important;
-  border-bottom: 1px solid #202832 !important;
-  color: #9aa6b5 !important;
-  fill: #9aa6b5 !important;
+  background: transparent !important;
+  border-bottom: 1px solid rgba(94, 234, 212, 0.12) !important;
+  color: #9bb5b2 !important;
+  fill: #9bb5b2 !important;
   width: 28px !important;
   height: 28px !important;
 }
 .react-flow__controls-button:hover {
-  background: #1b222c !important;
-  color: #10b981 !important;
-  fill: #10b981 !important;
+  background: rgba(45, 212, 191, 0.12) !important;
+  color: #5eead4 !important;
+  fill: #5eead4 !important;
 }
 .react-flow__controls-button:last-child {
   border-bottom: none !important;
 }
 .react-flow__minimap {
-  background-color: #0d1115 !important;
-  border: 1px solid #242e3b !important;
-  border-radius: 2px !important;
+  background-color: rgba(6, 14, 14, 0.92) !important;
+  border: 1px solid rgba(94, 234, 212, 0.18) !important;
+  border-radius: 10px !important;
+  overflow: hidden;
 }
 .react-flow__attribution {
-  background: #0d1115 !important;
-  color: #4c5766 !important;
+  background: #060e0e !important;
+  color: #465d5a !important;
   font-size: 9px !important;
-  border-top: 1px solid #1c242e;
-  border-left: 1px solid #1c242e;
+  border-top: 1px solid #162827;
+  border-left: 1px solid #162827;
 }
 .react-flow__attribution a {
-  color: #6c798a !important;
+  color: #67827f !important;
 }
 .react-flow__edge-textbg {
-  fill: #0d1115 !important;
+  fill: #060e0e !important;
 }
 .react-flow__edge-text {
-  fill: #9aa6b5 !important;
+  fill: #9bb5b2 !important;
   font-family: var(--font-mono) !important;
   font-size: 10px !important;
 }
 
-/* Recharts dark matte tweaks */
+/* Recharts dark obsidian tweaks */
 .recharts-default-tooltip {
-  background-color: #0d1115 !important;
-  border: 1px solid #2c3644 !important;
-  border-radius: 2px !important;
+  background-color: rgba(6, 14, 14, 0.95) !important;
+  border: 1px solid rgba(94, 234, 212, 0.25) !important;
+  border-radius: 10px !important;
+  backdrop-filter: blur(8px);
 }
 .recharts-cartesian-grid-horizontal line,
 .recharts-cartesian-grid-vertical line {
-  stroke: #1a222b;
-}
-
-/* Subtle tactical grid texture for login & vault canvases (no gradients/glows) */
-.soc-grid-bg {
-  background-image:
-    linear-gradient(to right, rgba(38, 49, 62, 0.25) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(38, 49, 62, 0.25) 1px, transparent 1px);
-  background-size: 32px 32px;
+  stroke: rgba(94, 234, 212, 0.08);
 }
 
 /* Compact SOC table density mode */
 [data-density="compact"] table tbody td {
-  padding-top: 0.25rem;
-  padding-bottom: 0.25rem;
+  padding-top: 0.3rem;
+  padding-bottom: 0.3rem;
 }
 
-/* Skeleton shimmer (matte flat pulse) */
+/* Skeleton shimmer */
 @keyframes vg-pulse {
-  0%, 100% { opacity: 0.45; }
-  50% { opacity: 0.85; }
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 0.8; }
 }
 .vg-skeleton {
-  background-color: #19212a;
-  animation: vg-pulse 1.4s ease-in-out infinite;
+  background: linear-gradient(90deg, #0b1817 0%, #122625 50%, #0b1817 100%);
+  animation: vg-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes vg-node-pulse {
+  0%, 100% { opacity: 0.55; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.25); }
+}
+.vg-pulse-dot {
+  animation: vg-node-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes vg-flow-dash {
+  to { stroke-dashoffset: -36; }
+}
+.vg-flow-dash {
+  stroke-dasharray: 5 7;
+  animation: vg-flow-dash 2.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vg-pulse-dot,
+  .vg-flow-dash,
+  .vg-skeleton {
+    animation: none !important;
+  }
 }
 
 /* Formal light-paper print stylesheet for Forensic Reports */
@@ -179,6 +307,7 @@
   main,
   .print-flow-reset {
     background: #ffffff !important;
+    background-image: none !important;
     color: #111827 !important;
     height: auto !important;
     overflow: visible !important;
@@ -190,6 +319,7 @@
     background: #ffffff !important;
     color: #111827 !important;
     border: none !important;
+    box-shadow: none !important;
     padding: 0 !important;
     margin: 0 !important;
     width: 100% !important;
@@ -199,6 +329,7 @@
     color: #111827 !important;
     border-color: #d1d5db !important;
     background: transparent !important;
+    box-shadow: none !important;
   }
   .print-badge {
     border: 1px solid #374151 !important;

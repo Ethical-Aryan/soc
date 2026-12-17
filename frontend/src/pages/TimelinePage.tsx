@@ -577,7 +577,7 @@ export function TimelinePage() {
                           </div>
                         )}
                         {entry.rawLog && (
-                          <pre className="p-2.5 bg-[#050709] border border-vg-border-strong text-[11px] font-mono text-vg-emerald-bright whitespace-pre-wrap break-all rounded-[2px]">
+                          <pre className="p-2.5 bg-[#020606] border border-[#2dd4bf]/20 text-[11px] font-mono text-vg-emerald-bright whitespace-pre-wrap break-all rounded-xl">
                             {entry.rawLog}
                           </pre>
                         )}

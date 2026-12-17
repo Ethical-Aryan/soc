@@ -488,7 +488,7 @@ export function IncidentsPage() {
                     {detail.linked_events.map(({ id, role_in_incident, sequence_order, event }) => (
                       <div
                         key={id}
-                        className="p-3 border border-vg-border-strong bg-[#050709] rounded-[2px]"
+                        className="p-3 border border-[#2dd4bf]/20 bg-[#020606] rounded-xl"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-vg-text-muted mb-1.5">
                           <span className="flex items-center gap-2">

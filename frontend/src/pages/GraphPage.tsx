@@ -129,7 +129,7 @@ function layoutWithDagre(
         strokeDasharray: e.is_uncertain ? '5 4' : undefined,
       },
       labelStyle: { fill: '#cbd5e1', fontSize: 10, fontFamily: 'JetBrains Mono' },
-      labelBgStyle: { fill: '#080a0c', fillOpacity: 0.94 },
+      labelBgStyle: { fill: '#040a0a', fillOpacity: 0.94 },
       labelBgPadding: [4, 2] as [number, number],
       markerEnd: { type: MarkerType.ArrowClosed, color, width: 13, height: 13 },
     };
@@ -621,7 +621,7 @@ export function GraphPage() {
                   {selectedNode.supporting_events.map((ev) => (
                     <div
                       key={ev.event_id}
-                      className="p-2.5 bg-[#050709] border border-vg-border-strong rounded-[2px] text-[10px] font-mono space-y-1"
+                      className="p-2.5 bg-[#020606] border border-[#2dd4bf]/20 rounded-xl text-[10px] font-mono space-y-1"
                     >
                       <div className="flex justify-between text-vg-emerald">
                         <span>{ev.evidence_reference}</span>

@@ -32,7 +32,7 @@ export function Panel({
   return (
     <section
       className={cn(
-        'bg-vg-panel border border-vg-border rounded-[2px] flex flex-col min-w-0',
+        'vg-glass-card flex min-w-0 flex-col overflow-hidden rounded-2xl',
         className,
       )}
       {...rest}
@@ -40,24 +40,24 @@ export function Panel({
       {(title || actions) && (
         <header
           className={cn(
-            'flex items-center justify-between gap-3 px-4 py-2.5 border-b border-vg-border bg-vg-surface/80 shrink-0',
+            'flex shrink-0 items-center justify-between gap-3 border-b border-white/[0.06] bg-white/[0.015] px-5 py-3.5',
             headerClassName,
           )}
         >
           <div className="min-w-0">
             {title && (
-              <h2 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-vg-text truncate">
+              <h2 className="truncate text-[13px] font-semibold tracking-tight text-vg-text">
                 {title}
               </h2>
             )}
             {subtitle && (
-              <p className="text-[11px] text-vg-text-muted mt-0.5 truncate">{subtitle}</p>
+              <p className="mt-0.5 truncate text-[11px] text-vg-text-muted">{subtitle}</p>
             )}
           </div>
-          {actions && <div className="flex items-center gap-2 shrink-0">{actions}</div>}
+          {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
         </header>
       )}
-      <div className={cn('min-w-0 min-h-0 flex-1', !noPadding && 'p-4')}>{children}</div>
+      <div className={cn('min-h-0 min-w-0 flex-1', !noPadding && 'p-5')}>{children}</div>
     </section>
   );
 }
@@ -73,11 +73,30 @@ interface MetricCardProps {
   onClick?: () => void;
 }
 
-const METRIC_ACCENT: Record<NonNullable<MetricCardProps['tone']>, string> = {
-  emerald: 'border-t-vg-emerald text-vg-emerald',
-  critical: 'border-t-vg-critical text-vg-critical',
-  amber: 'border-t-vg-amber text-vg-amber',
-  neutral: 'border-t-vg-border-strong text-vg-text-secondary',
+const METRIC_TONE: Record<
+  NonNullable<MetricCardProps['tone']>,
+  { glow: string; iconWrap: string; accentText: string }
+> = {
+  emerald: {
+    glow: 'hover:border-[#2dd4bf]/35',
+    iconWrap: 'border-[#2dd4bf]/28 bg-[#072320] text-vg-emerald-bright',
+    accentText: 'text-vg-emerald-bright',
+  },
+  critical: {
+    glow: 'hover:border-vg-critical/45',
+    iconWrap: 'border-vg-critical-border bg-vg-critical-bg text-vg-critical',
+    accentText: 'text-vg-critical',
+  },
+  amber: {
+    glow: 'hover:border-vg-amber/40',
+    iconWrap: 'border-vg-amber-border bg-vg-amber-bg text-vg-amber',
+    accentText: 'text-vg-amber',
+  },
+  neutral: {
+    glow: 'hover:border-white/[0.18]',
+    iconWrap: 'border-white/[0.1] bg-white/[0.04] text-vg-text-secondary',
+    accentText: 'text-vg-text-secondary',
+  },
 };
 
 export function MetricCard({
@@ -90,42 +109,41 @@ export function MetricCard({
   onClick,
 }: MetricCardProps) {
   const Component = onClick ? 'button' : 'div';
+  const style = METRIC_TONE[tone];
   return (
     <Component
       type={onClick ? 'button' : undefined}
       onClick={onClick}
       className={cn(
-        'text-left w-full bg-vg-panel border border-vg-border border-t-2 rounded-[2px] px-4 py-3.5 transition-colors',
-        METRIC_ACCENT[tone].split(' ')[0],
-        onClick && 'hover:bg-vg-elevated hover:border-vg-border-strong cursor-pointer',
+        'vg-glass-card relative w-full overflow-hidden rounded-2xl px-5 py-4 text-left transition-all',
+        style.glow,
+        onClick && 'cursor-pointer hover:-translate-y-0.5',
       )}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-vg-text-muted">
-          {label}
-        </span>
-        {icon && <span className={cn('shrink-0', METRIC_ACCENT[tone].split(' ')[1])}>{icon}</span>}
+        <span className="text-[11px] font-medium text-vg-text-muted">{label}</span>
+        {icon && (
+          <span
+            className={cn(
+              'flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border',
+              style.iconWrap,
+            )}
+          >
+            {icon}
+          </span>
+        )}
       </div>
-      <div className="mt-2 flex items-baseline justify-between gap-2">
-        <span className="text-[26px] leading-none font-semibold tracking-tight text-vg-text tabular-nums font-mono">
+      <div className="mt-2.5 flex items-baseline justify-between gap-2">
+        <span className="font-mono text-[28px] leading-none font-semibold tracking-tight text-vg-text tabular-nums">
           {value}
         </span>
         {trend && (
-          <span
-            className={cn(
-              'text-[11px] font-mono tabular-nums',
-              tone === 'critical'
-                ? 'text-vg-critical'
-                : tone === 'amber'
-                  ? 'text-vg-amber'
-                  : 'text-vg-emerald',
-            )}
-          >
+          <span className={cn('font-mono text-[11px] tabular-nums', style.accentText)}>
             {trend}
           </span>
         )}
       </div>
-      {meta && <p className="mt-2 text-[11px] text-vg-text-muted truncate">{meta}</p>}
+      {meta && <p className="mt-2 truncate text-[11px] text-vg-text-muted">{meta}</p>}
     </Component>
   );
 }
@@ -140,19 +158,21 @@ interface PageHeaderProps {
 
 export function PageHeader({ eyebrow, title, description, actions }: PageHeaderProps) {
   return (
-    <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-4 border-b border-vg-border mb-5">
+    <div className="mb-6 flex flex-col justify-between gap-3 border-b border-white/[0.06] pb-4 sm:flex-row sm:items-end">
       <div className="min-w-0">
         {eyebrow && (
-          <div className="text-[10px] font-mono uppercase tracking-[0.14em] text-vg-emerald mb-1">
+          <div className="vg-eyebrow-pill mb-2 text-[10px] uppercase tracking-[0.1em]">
             {eyebrow}
           </div>
         )}
-        <h1 className="text-[20px] font-semibold tracking-tight text-vg-text">{title}</h1>
+        <h1 className="bg-gradient-to-b from-white to-[#b6d2cf] bg-clip-text text-[22px] font-semibold tracking-tight text-transparent sm:text-[24px]">
+          {title}
+        </h1>
         {description && (
-          <p className="text-[12px] text-vg-text-secondary mt-1 max-w-3xl">{description}</p>
+          <p className="mt-1 max-w-3xl text-[12px] text-vg-text-secondary">{description}</p>
         )}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
+      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
     </div>
   );
 }
@@ -164,21 +184,20 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const BUTTON_VARIANTS: Record<NonNullable<ButtonProps['variant']>, string> = {
-  primary:
-    'bg-vg-emerald text-[#04120d] border border-vg-emerald hover:bg-vg-emerald-bright font-semibold',
+  primary: 'vg-cta-glow font-semibold',
   secondary:
-    'bg-vg-elevated text-vg-text border border-vg-border-strong hover:bg-vg-hover hover:border-vg-border-focus',
-  ghost: 'bg-transparent text-vg-text-secondary border border-transparent hover:bg-vg-elevated hover:text-vg-text',
+    'bg-[#0a1a19]/90 text-vg-text border border-white/[0.12] hover:bg-[#102625] hover:border-[#2dd4bf]/35',
+  ghost:
+    'bg-transparent text-vg-text-secondary border border-transparent hover:bg-white/[0.05] hover:text-vg-text',
   danger:
     'bg-vg-critical-bg text-vg-critical border border-vg-critical-border hover:bg-[#321518]',
-  amber:
-    'bg-vg-amber-bg text-vg-amber border border-vg-amber-border hover:bg-[#33260f]',
+  amber: 'bg-vg-amber-bg text-vg-amber border border-vg-amber-border hover:bg-[#33260f]',
 };
 
 const BUTTON_SIZES: Record<NonNullable<ButtonProps['size']>, string> = {
-  xs: 'px-2 py-1 text-[11px] gap-1',
-  sm: 'px-2.5 py-1.5 text-[12px] gap-1.5',
-  md: 'px-3.5 py-2 text-[12px] gap-2',
+  xs: 'px-2.5 py-1 text-[11px] gap-1 rounded-lg',
+  sm: 'px-3.5 py-1.5 text-[12px] gap-1.5 rounded-xl',
+  md: 'px-4 py-2 text-[12px] gap-2 rounded-xl',
 };
 
 export function Button({
@@ -192,7 +211,7 @@ export function Button({
     <button
       type={type}
       className={cn(
-        'inline-flex items-center justify-center rounded-[2px] font-medium transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer',
+        'inline-flex cursor-pointer items-center justify-center whitespace-nowrap font-medium transition-all disabled:cursor-not-allowed disabled:opacity-45',
         BUTTON_VARIANTS[variant],
         BUTTON_SIZES[size],
         className,
@@ -207,7 +226,7 @@ export function Input({ className, ...props }: React.InputHTMLAttributes<HTMLInp
   return (
     <input
       className={cn(
-        'h-8 px-2.5 text-[12px] bg-vg-void border border-vg-border-strong rounded-[2px] text-vg-text placeholder:text-vg-text-dim focus:border-vg-emerald focus:outline-none transition-colors',
+        'h-9 rounded-xl border border-white/[0.1] bg-[#040c0c]/90 px-3 text-[12px] text-vg-text placeholder:text-vg-text-dim transition-colors focus:border-[#2dd4bf]/65 focus:outline-none',
         className,
       )}
       {...props}
@@ -219,7 +238,7 @@ export function Select({ className, ...props }: React.SelectHTMLAttributes<HTMLS
   return (
     <select
       className={cn(
-        'h-8 px-2.5 pr-7 text-[12px] bg-vg-void border border-vg-border-strong rounded-[2px] text-vg-text focus:border-vg-emerald focus:outline-none transition-colors cursor-pointer',
+        'h-9 cursor-pointer rounded-xl border border-white/[0.1] bg-[#040c0c]/90 px-3 pr-7 text-[12px] text-vg-text transition-colors focus:border-[#2dd4bf]/65 focus:outline-none',
         className,
       )}
       {...props}
@@ -231,7 +250,7 @@ export function Textarea({ className, ...props }: React.TextareaHTMLAttributes<H
   return (
     <textarea
       className={cn(
-        'p-2.5 text-[12px] bg-vg-void border border-vg-border-strong rounded-[2px] text-vg-text placeholder:text-vg-text-dim focus:border-vg-emerald focus:outline-none transition-colors',
+        'rounded-xl border border-white/[0.1] bg-[#040c0c]/90 p-3 text-[12px] text-vg-text placeholder:text-vg-text-dim transition-colors focus:border-[#2dd4bf]/65 focus:outline-none',
         className,
       )}
       {...props}
@@ -243,28 +262,28 @@ export function Textarea({ className, ...props }: React.TextareaHTMLAttributes<H
 const SEVERITY_STYLE: Record<Severity, string> = {
   critical: 'bg-vg-critical-bg text-vg-critical border-vg-critical-border',
   high: 'bg-vg-amber-bg text-vg-amber border-vg-amber-border',
-  medium: 'bg-[#1a1a12] text-[#e0b84c] border-[#4c421b]',
-  low: 'bg-vg-elevated text-vg-text-secondary border-vg-border-strong',
+  medium: 'bg-[#1c1b0e] text-[#fde047] border-[#4f4818]',
+  low: 'bg-white/[0.04] text-vg-text-secondary border-white/[0.1]',
 };
 
 export function SeverityBadge({ severity, className }: { severity: Severity; className?: string }) {
   return (
     <span
       className={cn(
-        'print-badge inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-[0.06em] border rounded-[2px] whitespace-nowrap',
+        'print-badge inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.06em]',
         SEVERITY_STYLE[severity],
         className,
       )}
     >
       <span
         className={cn(
-          'w-1.5 h-1.5 rounded-[1px]',
+          'h-1.5 w-1.5 rounded-full',
           severity === 'critical'
             ? 'bg-vg-critical'
             : severity === 'high'
               ? 'bg-vg-amber'
               : severity === 'medium'
-                ? 'bg-[#e0b84c]'
+                ? 'bg-[#fde047]'
                 : 'bg-vg-text-muted',
         )}
       />
@@ -298,7 +317,7 @@ const STATUS_STYLE: Record<string, string> = {
   finalized: 'bg-vg-emerald-bg text-vg-emerald-bright border-vg-emerald-border',
   resolved: 'bg-vg-emerald-bg text-vg-emerald-bright border-vg-emerald-border',
   contained: 'bg-vg-emerald-bg text-vg-emerald border-vg-emerald-border',
-  closed: 'bg-vg-elevated text-vg-text-secondary border-vg-border-strong',
+  closed: 'bg-white/[0.04] text-vg-text-secondary border-white/[0.1]',
   success: 'bg-vg-emerald-bg text-vg-emerald-bright border-vg-emerald-border',
   active: 'bg-vg-emerald-bg text-vg-emerald-bright border-vg-emerald-border',
 
@@ -307,11 +326,11 @@ const STATUS_STYLE: Record<string, string> = {
   parsing: 'bg-vg-amber-bg text-vg-amber border-vg-amber-border',
   validating: 'bg-vg-amber-bg text-vg-amber border-vg-amber-border',
   analyzing: 'bg-vg-emerald-bg text-vg-emerald border-vg-emerald-border',
-  queued: 'bg-vg-elevated text-vg-text-secondary border-vg-border-strong',
+  queued: 'bg-white/[0.04] text-vg-text-secondary border-white/[0.1]',
   degraded: 'bg-vg-amber-bg text-vg-amber border-vg-amber-border',
   new: 'bg-vg-amber-bg text-vg-amber border-vg-amber-border',
-  draft: 'bg-vg-elevated text-vg-text-secondary border-vg-border-strong',
-  isolated: 'bg-[#1c1f24] text-[#cbd5e1] border-vg-amber-border',
+  draft: 'bg-white/[0.04] text-vg-text-secondary border-white/[0.1]',
+  isolated: 'bg-[#171d22] text-[#cbd5e1] border-vg-amber-border',
 
   failed: 'bg-vg-critical-bg text-vg-critical border-vg-critical-border',
   compromised: 'bg-vg-critical-bg text-vg-critical border-vg-critical-border',
@@ -319,18 +338,18 @@ const STATUS_STYLE: Record<string, string> = {
   denied: 'bg-vg-critical-bg text-vg-critical border-vg-critical-border',
   error: 'bg-vg-critical-bg text-vg-critical border-vg-critical-border',
 
-  false_positive: 'bg-vg-elevated text-vg-text-muted border-vg-border',
-  suppressed: 'bg-vg-elevated text-vg-text-muted border-vg-border',
-  unknown: 'bg-vg-elevated text-vg-text-muted border-vg-border',
-  disabled: 'bg-vg-elevated text-vg-text-muted border-vg-border',
+  false_positive: 'bg-white/[0.04] text-vg-text-muted border-white/[0.08]',
+  suppressed: 'bg-white/[0.04] text-vg-text-muted border-white/[0.08]',
+  unknown: 'bg-white/[0.04] text-vg-text-muted border-white/[0.08]',
+  disabled: 'bg-white/[0.04] text-vg-text-muted border-white/[0.08]',
 };
 
 export function StatusBadge({ status, className }: { status: AnyStatus; className?: string }) {
   return (
     <span
       className={cn(
-        'print-badge inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono uppercase tracking-[0.05em] border rounded-[2px] whitespace-nowrap',
-        STATUS_STYLE[status] ?? 'bg-vg-elevated text-vg-text-secondary border-vg-border',
+        'print-badge inline-flex items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.05em]',
+        STATUS_STYLE[status] ?? 'border-white/[0.1] bg-white/[0.04] text-vg-text-secondary',
         className,
       )}
     >
@@ -350,12 +369,12 @@ export function RoleBadge({ role }: { role: UserRole }) {
   return (
     <span
       className={cn(
-        'inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono uppercase tracking-[0.05em] border rounded-[2px] whitespace-nowrap',
+        'inline-flex items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.05em]',
         role === 'admin'
           ? 'bg-vg-emerald-bg text-vg-emerald-bright border-vg-emerald-border'
           : role === 'lead_investigator'
-            ? 'bg-vg-elevated text-vg-text border-vg-border-strong'
-            : 'bg-vg-surface text-vg-text-secondary border-vg-border',
+            ? 'border-white/[0.14] bg-white/[0.05] text-vg-text'
+            : 'border-white/[0.08] bg-white/[0.02] text-vg-text-secondary',
       )}
     >
       {ROLE_LABELS[role]}
@@ -375,15 +394,20 @@ export function ProgressBar({
 }) {
   const clamped = Math.max(0, Math.min(100, value));
   return (
-    <div className={cn('h-1.5 w-full bg-vg-void border border-vg-border overflow-hidden', className)}>
+    <div
+      className={cn(
+        'h-1.5 w-full overflow-hidden rounded-full border border-white/[0.06] bg-[#040a0a]',
+        className,
+      )}
+    >
       <div
         className={cn(
-          'h-full transition-all duration-300',
+          'h-full rounded-full transition-all duration-300',
           tone === 'critical'
-            ? 'bg-vg-critical'
+            ? 'bg-gradient-to-r from-[#dc2626] to-[#f87171]'
             : tone === 'amber'
-              ? 'bg-vg-amber'
-              : 'bg-vg-emerald',
+              ? 'bg-gradient-to-r from-[#d97706] to-[#fbbf24]'
+              : 'bg-gradient-to-r from-[#0d9488] to-[#5eead4]',
         )}
         style={{ width: `${clamped}%` }}
       />

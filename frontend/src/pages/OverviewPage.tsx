@@ -47,10 +47,10 @@ import type { SecurityEvent, Severity, SourceType } from '@/types/forensics';
 import { formatNumber, formatShortDate, formatUtcTimestamp } from '@/utils/format';
 
 const SEVERITY_COLORS: Record<Severity, string> = {
-  critical: '#ef4444',
-  high: '#f59e0b',
-  medium: '#c9a227',
-  low: '#64748b',
+  critical: '#f87171',
+  high: '#fbbf24',
+  medium: '#eab308',
+  low: '#4b6b68',
 };
 
 function mapBackendEvent(ev: BackendSecurityEvent): SecurityEvent {
@@ -77,6 +77,122 @@ function mapBackendEvent(ev: BackendSecurityEvent): SecurityEvent {
     processName: ev.process_name ?? null,
     rawMessage: ev.raw_log,
   };
+}
+
+/** Deterministic semi-circular posture gauge derived strictly from live backend counts. */
+function IncidentHealthGauge({
+  criticalAlerts,
+  activeIncidents,
+  highRiskEntities,
+  hasData,
+}: {
+  criticalAlerts: number;
+  activeIncidents: number;
+  highRiskEntities: number;
+  hasData: boolean;
+}) {
+  const penalty = Math.min(100, criticalAlerts * 18 + activeIncidents * 12 + highRiskEntities * 5);
+  const score = Math.max(0, 100 - penalty);
+  const label = !hasData
+    ? 'No Data'
+    : score >= 80
+      ? 'Healthy'
+      : score >= 55
+        ? 'Guarded'
+        : score >= 30
+          ? 'Elevated'
+          : 'Critical';
+  const labelColor = !hasData
+    ? '#67827f'
+    : score >= 80
+      ? '#5eead4'
+      : score >= 55
+        ? '#fbbf24'
+        : '#f87171';
+
+  // Point along upper semicircle from left (180°) to right (0°)
+  const angleRad = Math.PI * (1 - score / 100);
+  const cx = 110;
+  const cy = 104;
+  const r = 82;
+  const endX = cx + r * Math.cos(angleRad);
+  const endY = cy - r * Math.sin(angleRad);
+  const arcPath = `M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${endX.toFixed(1)} ${endY.toFixed(1)}`;
+
+  return (
+    <div className="flex h-full flex-col items-center justify-center rounded-xl border border-white/[0.06] bg-[#040b0b]/80 px-3 py-4">
+      <svg viewBox="0 0 220 124" className="h-[138px] w-full max-w-[230px]">
+        <defs>
+          <linearGradient id="liveHealthArcGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="#ef4444" />
+            <stop offset="38%" stopColor="#fbbf24" />
+            <stop offset="75%" stopColor="#10b981" />
+            <stop offset="100%" stopColor="#5eead4" />
+          </linearGradient>
+        </defs>
+        <path
+          d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
+          fill="none"
+          stroke="rgba(255,255,255,0.08)"
+          strokeWidth="12"
+          strokeLinecap="round"
+        />
+        {hasData && score > 0 && (
+          <path
+            d={arcPath}
+            fill="none"
+            stroke="url(#liveHealthArcGrad)"
+            strokeWidth="12"
+            strokeLinecap="round"
+          />
+        )}
+        {hasData && (
+          <circle cx={endX} cy={endY} r="6" fill={labelColor} stroke="#030808" strokeWidth="3" />
+        )}
+        <text
+          x={cx}
+          y="84"
+          textAnchor="middle"
+          className="fill-[#eef7f6] font-mono text-[32px] font-semibold"
+        >
+          {hasData ? score : '—'}
+          {hasData && (
+            <tspan className="fill-[#67827f] text-[13px] font-normal">/100</tspan>
+          )}
+        </text>
+        <text
+          x={cx}
+          y="104"
+          textAnchor="middle"
+          fill={labelColor}
+          className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em]"
+        >
+          {label}
+        </text>
+      </svg>
+
+      <div className="mt-2 grid w-full grid-cols-3 gap-1.5 border-t border-white/[0.06] pt-3 text-center font-mono">
+        <div>
+          <div className="text-[9px] uppercase text-vg-text-dim">Crit</div>
+          <div className="text-[12px] font-semibold text-vg-critical tabular-nums">
+            {criticalAlerts}
+          </div>
+        </div>
+        <div>
+          <div className="text-[9px] uppercase text-vg-text-dim">Inc</div>
+          <div className="text-[12px] font-semibold text-vg-amber tabular-nums">
+            {activeIncidents}
+          </div>
+        </div>
+        <div>
+          <div className="text-[9px] uppercase text-vg-text-dim">Risk</div>
+          <div className="text-[12px] font-semibold text-vg-emerald-bright tabular-nums">
+            {highRiskEntities}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function OverviewPage() {
@@ -170,7 +286,9 @@ export function OverviewPage() {
   return (
     <div className="space-y-6">
       <PageHeader
+        eyebrow="Security Operations Center"
         title="Overview"
+        description="Real-time telemetry posture derived strictly from persisted workspace evidence."
         actions={
           <>
             <Button variant="secondary" onClick={() => navigate('/ingestion')}>
@@ -178,52 +296,56 @@ export function OverviewPage() {
             </Button>
             <Button variant="primary" onClick={() => navigate('/graph')}>
               Attack Graph
-              <ArrowUpRight className="w-3.5 h-3.5" />
+              <ArrowUpRight className="h-3.5 w-3.5" />
             </Button>
           </>
         }
       />
 
       {error && (
-        <div className="p-3 border border-vg-critical-border bg-vg-critical-bg text-[11px] font-mono text-vg-critical rounded-[2px]">
+        <div className="rounded-xl border border-vg-critical-border bg-vg-critical-bg p-3 font-mono text-[11px] text-vg-critical">
           {error}
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard
           label="Events Analyzed"
           value={formatNumber(stats?.total_events_analyzed ?? 0)}
           meta={`${stats?.total_log_files ?? 0} file(s)`}
           tone="emerald"
-          icon={<Activity className="w-4 h-4" />}
+          icon={<Activity className="h-4 w-4" />}
           onClick={() => navigate('/ingestion')}
         />
         <MetricCard
           label="Active Incidents"
           value={stats?.active_incidents ?? 0}
           tone={(stats?.active_incidents ?? 0) > 0 ? 'amber' : 'emerald'}
-          icon={<FolderSearch className="w-4 h-4" />}
+          icon={<FolderSearch className="h-4 w-4" />}
           onClick={() => navigate('/incidents')}
         />
         <MetricCard
           label="Critical Alerts"
           value={stats?.critical_alerts ?? 0}
           tone={(stats?.critical_alerts ?? 0) > 0 ? 'critical' : 'emerald'}
-          icon={<ShieldAlert className="w-4 h-4" />}
+          icon={<ShieldAlert className="h-4 w-4" />}
           onClick={() => navigate('/detections')}
         />
         <MetricCard
           label="High-Risk Entities"
           value={stats?.high_risk_entities ?? 0}
           tone="amber"
-          icon={<ServerCrash className="w-4 h-4" />}
+          icon={<ServerCrash className="h-4 w-4" />}
           onClick={() => navigate('/vault')}
         />
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-        <Panel className="xl:col-span-2" title="Telemetry by Source Type">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        <Panel
+          className="xl:col-span-5"
+          title="Telemetry by Source Type"
+          subtitle="Normalized UTC log volume"
+        >
           {sourceTypeSeries.length === 0 ? (
             <EmptyState
               title="No telemetry yet"
@@ -232,18 +354,25 @@ export function OverviewPage() {
               onAction={() => navigate('/ingestion')}
             />
           ) : (
-            <div className="h-[260px] w-full">
+            <div className="h-[250px] w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={sourceTypeSeries} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                <BarChart data={sourceTypeSeries} margin={{ top: 8, right: 8, left: -14, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="vgBarGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#5eead4" stopOpacity={0.95} />
+                      <stop offset="55%" stopColor="#2dd4bf" stopOpacity={0.65} />
+                      <stop offset="100%" stopColor="#0d9488" stopOpacity={0.18} />
+                    </linearGradient>
+                  </defs>
                   <CartesianGrid strokeDasharray="2 4" vertical={false} />
                   <XAxis
                     dataKey="label"
-                    tick={{ fill: '#6c798a', fontSize: 10, fontFamily: 'JetBrains Mono' }}
-                    axisLine={{ stroke: '#202832' }}
+                    tick={{ fill: '#67827f', fontSize: 10, fontFamily: 'JetBrains Mono' }}
+                    axisLine={{ stroke: '#162827' }}
                     tickLine={false}
                   />
                   <YAxis
-                    tick={{ fill: '#6c798a', fontSize: 10, fontFamily: 'JetBrains Mono' }}
+                    tick={{ fill: '#67827f', fontSize: 10, fontFamily: 'JetBrains Mono' }}
                     axisLine={false}
                     tickLine={false}
                     tickFormatter={(v: number) => (v >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))}
@@ -252,11 +381,11 @@ export function OverviewPage() {
                   <Bar
                     dataKey="events"
                     name="Events"
-                    fill="#10b981"
-                    fillOpacity={0.3}
-                    stroke="#10b981"
-                    strokeOpacity={0.8}
-                    barSize={28}
+                    fill="url(#vgBarGrad)"
+                    stroke="#5eead4"
+                    strokeOpacity={0.65}
+                    radius={[6, 6, 0, 0]}
+                    barSize={30}
                   />
                 </BarChart>
               </ResponsiveContainer>
@@ -265,7 +394,22 @@ export function OverviewPage() {
         </Panel>
 
         <Panel
+          className="xl:col-span-3"
+          title="Incident Health Score"
+          subtitle="Live risk index"
+        >
+          <IncidentHealthGauge
+            criticalAlerts={stats?.critical_alerts ?? 0}
+            activeIncidents={stats?.active_incidents ?? 0}
+            highRiskEntities={stats?.high_risk_entities ?? 0}
+            hasData={(stats?.total_events_analyzed ?? 0) > 0}
+          />
+        </Panel>
+
+        <Panel
+          className="xl:col-span-4"
           title="Severity Distribution"
+          subtitle="Click a slice to filter"
           actions={
             severityFilter !== 'all' && (
               <Button variant="ghost" size="xs" onClick={() => setSeverityFilter('all')}>
@@ -274,17 +418,17 @@ export function OverviewPage() {
             )
           }
         >
-          <div className="h-[190px] w-full">
+          <div className="h-[174px] w-full">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
                 <Pie
                   data={severityDistribution}
                   dataKey="value"
                   nameKey="name"
-                  innerRadius={50}
-                  outerRadius={76}
-                  paddingAngle={2}
-                  stroke="#0d1115"
+                  innerRadius={48}
+                  outerRadius={72}
+                  paddingAngle={3}
+                  stroke="#050d0d"
                   strokeWidth={2}
                   onClick={(_, index) => {
                     const item = severityDistribution[index];
@@ -298,7 +442,7 @@ export function OverviewPage() {
                       key={entry.key}
                       fill={entry.color}
                       cursor="pointer"
-                      fillOpacity={severityFilter === 'all' || severityFilter === entry.key ? 0.92 : 0.3}
+                      fillOpacity={severityFilter === 'all' || severityFilter === entry.key ? 0.92 : 0.28}
                     />
                   ))}
                 </Pie>
@@ -306,7 +450,7 @@ export function OverviewPage() {
               </PieChart>
             </ResponsiveContainer>
           </div>
-          <div className="grid grid-cols-2 gap-2 pt-2 border-t border-vg-border">
+          <div className="grid grid-cols-2 gap-2 border-t border-white/[0.06] pt-3">
             {severityDistribution.map((entry) => (
               <button
                 key={entry.key}
@@ -314,26 +458,30 @@ export function OverviewPage() {
                 onClick={() =>
                   setSeverityFilter((prev) => (prev === entry.key ? 'all' : entry.key))
                 }
-                className="flex items-center justify-between px-2.5 py-1.5 border border-vg-border bg-vg-void hover:bg-vg-elevated rounded-[2px] cursor-pointer text-[11px] font-mono"
+                className="flex cursor-pointer items-center justify-between rounded-xl border border-white/[0.08] bg-[#040a0a]/80 px-2.5 py-1.5 font-mono text-[11px] transition-colors hover:border-[#2dd4bf]/30"
               >
                 <span className="flex items-center gap-1.5 text-vg-text-secondary">
-                  <span className="w-2 h-2 rounded-[1px]" style={{ backgroundColor: entry.color }} />
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
                   {entry.name}
                 </span>
-                <span className="text-vg-text font-semibold tabular-nums">{entry.value}</span>
+                <span className="font-semibold text-vg-text tabular-nums">{entry.value}</span>
               </button>
             ))}
           </div>
         </Panel>
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         <Panel
           title="Top Source IPs"
+          subtitle="Click a bar to isolate traffic"
           actions={
             ipFilter && (
               <Button variant="ghost" size="xs" onClick={() => setIpFilter(null)}>
-                <X className="w-3 h-3" />
+                <X className="h-3 w-3" />
                 {ipFilter}
               </Button>
             )
@@ -355,15 +503,15 @@ export function OverviewPage() {
                   <CartesianGrid strokeDasharray="2 4" horizontal={false} />
                   <XAxis
                     type="number"
-                    tick={{ fill: '#6c798a', fontSize: 10, fontFamily: 'JetBrains Mono' }}
-                    axisLine={{ stroke: '#202832' }}
+                    tick={{ fill: '#67827f', fontSize: 10, fontFamily: 'JetBrains Mono' }}
+                    axisLine={{ stroke: '#162827' }}
                     tickLine={false}
                   />
                   <YAxis
                     type="category"
                     dataKey="ip"
                     width={106}
-                    tick={{ fill: '#9aa6b5', fontSize: 10, fontFamily: 'JetBrains Mono' }}
+                    tick={{ fill: '#9bb5b2', fontSize: 10, fontFamily: 'JetBrains Mono' }}
                     axisLine={false}
                     tickLine={false}
                   />
@@ -371,7 +519,8 @@ export function OverviewPage() {
                   <Bar
                     dataKey="attempts"
                     name="Events"
-                    barSize={16}
+                    barSize={15}
+                    radius={[0, 6, 6, 0]}
                     onClick={(_, index) => {
                       const row = topSourceIps[index];
                       if (row) {
@@ -383,8 +532,8 @@ export function OverviewPage() {
                       <Cell
                         key={row.ip}
                         cursor="pointer"
-                        fill={row.tag === 'External' ? '#f59e0b' : '#10b981'}
-                        fillOpacity={!ipFilter || ipFilter === row.ip ? 0.9 : 0.3}
+                        fill={row.tag === 'External' ? '#fbbf24' : '#2dd4bf'}
+                        fillOpacity={!ipFilter || ipFilter === row.ip ? 0.88 : 0.26}
                       />
                     ))}
                   </Bar>
@@ -405,7 +554,7 @@ export function OverviewPage() {
                 value={sourceFilter}
                 onChange={(e) => setSourceFilter(e.target.value as SourceType | 'all')}
                 aria-label="Filter by source type"
-                className="h-7 text-[11px]"
+                className="h-8 text-[11px]"
               >
                 <option value="all">All Sources</option>
                 <option value="auth">Auth</option>
@@ -416,7 +565,7 @@ export function OverviewPage() {
                 value={severityFilter}
                 onChange={(e) => setSeverityFilter(e.target.value as Severity | 'all')}
                 aria-label="Filter by severity"
-                className="h-7 text-[11px]"
+                className="h-8 text-[11px]"
               >
                 <option value="all">All Severities</option>
                 <option value="critical">Critical</option>
@@ -433,11 +582,15 @@ export function OverviewPage() {
           }
         >
           {events.length === 0 ? (
-            <div className="p-4">
+            <div className="p-5">
               <EmptyState
                 title="No matching events"
                 description="Upload security logs or clear active filters."
-                actionLabel={severityFilter !== 'all' || sourceFilter !== 'all' || ipFilter ? 'Clear Filters' : 'Upload Logs'}
+                actionLabel={
+                  severityFilter !== 'all' || sourceFilter !== 'all' || ipFilter
+                    ? 'Clear Filters'
+                    : 'Upload Logs'
+                }
                 onAction={
                   severityFilter !== 'all' || sourceFilter !== 'all' || ipFilter
                     ? clearFilters
@@ -447,47 +600,47 @@ export function OverviewPage() {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+              <table className="w-full border-collapse text-left">
                 <thead>
-                  <tr className="border-b border-vg-border bg-vg-void/70 text-[10px] font-mono uppercase tracking-[0.08em] text-vg-text-muted">
-                    <th className="py-2 px-3">Timestamp</th>
-                    <th className="py-2 px-3">Severity</th>
-                    <th className="py-2 px-3">Source</th>
-                    <th className="py-2 px-3">Action</th>
-                    <th className="py-2 px-3">Src → Dst</th>
-                    <th className="py-2 px-3">Host / Actor</th>
-                    <th className="py-2 px-3">Outcome</th>
+                  <tr className="border-b border-white/[0.06] bg-[#040a0a]/70 font-mono text-[10px] uppercase tracking-[0.08em] text-vg-text-muted">
+                    <th className="px-4 py-2.5">Timestamp</th>
+                    <th className="px-3 py-2.5">Severity</th>
+                    <th className="px-3 py-2.5">Source</th>
+                    <th className="px-3 py-2.5">Action</th>
+                    <th className="px-3 py-2.5">Src → Dst</th>
+                    <th className="px-3 py-2.5">Host / Actor</th>
+                    <th className="px-4 py-2.5">Outcome</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-vg-border text-[12px]">
+                <tbody className="divide-y divide-white/[0.05] text-[12px]">
                   {events.slice(0, 12).map((evt) => (
                     <tr
                       key={evt.id}
                       onClick={() => setSelectedEvent(evt)}
-                      className="hover:bg-vg-elevated cursor-pointer transition-colors"
+                      className="cursor-pointer transition-colors hover:bg-[#2dd4bf]/[0.055]"
                     >
-                      <td className="py-2 px-3 font-mono text-[11px] text-vg-text-secondary whitespace-nowrap tabular-nums">
+                      <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] text-vg-text-secondary tabular-nums">
                         {formatShortDate(evt.timestamp)}
                       </td>
-                      <td className="py-2 px-3">
+                      <td className="px-3 py-2.5">
                         <SeverityBadge severity={evt.severity} />
                       </td>
-                      <td className="py-2 px-3 font-mono text-[10px] uppercase text-vg-text-muted">
+                      <td className="px-3 py-2.5 font-mono text-[10px] uppercase text-vg-text-muted">
                         {evt.sourceType}
                       </td>
-                      <td className="py-2 px-3 font-mono text-[11px] text-vg-text whitespace-nowrap">
+                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-vg-text">
                         {evt.action}
                       </td>
-                      <td className="py-2 px-3 font-mono text-[11px] text-vg-text-secondary whitespace-nowrap tabular-nums">
+                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-vg-text-secondary tabular-nums">
                         {evt.srcIp ?? '—'} → {evt.dstIp ?? '—'}
                       </td>
-                      <td className="py-2 px-3 font-mono text-[11px] text-vg-text-secondary whitespace-nowrap">
+                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-vg-text-secondary">
                         {evt.host ?? '—'}
                         {evt.username ? (
-                          <span className="text-vg-emerald ml-1">({evt.username})</span>
+                          <span className="ml-1 text-vg-emerald-bright">({evt.username})</span>
                         ) : null}
                       </td>
-                      <td className="py-2 px-3">
+                      <td className="px-4 py-2.5">
                         <StatusBadge status={evt.outcome} />
                       </td>
                     </tr>
@@ -504,7 +657,9 @@ export function OverviewPage() {
         onClose={() => setSelectedEvent(null)}
         eyebrow="Event Evidence"
         title={selectedEvent?.action ?? ''}
-        subtitle={selectedEvent ? `${selectedEvent.id} · line ${selectedEvent.lineNumber}` : undefined}
+        subtitle={
+          selectedEvent ? `${selectedEvent.id} · line ${selectedEvent.lineNumber}` : undefined
+        }
       >
         {selectedEvent && (
           <>
@@ -513,34 +668,43 @@ export function OverviewPage() {
               <StatusBadge status={selectedEvent.outcome} />
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-[11px] font-mono">
+            <div className="grid grid-cols-2 gap-3 font-mono text-[11px]">
               {[
                 ['Timestamp', formatUtcTimestamp(selectedEvent.timestamp)],
                 ['Category', selectedEvent.category],
-                ['Source IP', `${selectedEvent.srcIp ?? '—'}${selectedEvent.srcPort ? `:${selectedEvent.srcPort}` : ''}`],
-                ['Dest IP', `${selectedEvent.dstIp ?? '—'}${selectedEvent.dstPort ? `:${selectedEvent.dstPort}` : ''}`],
+                [
+                  'Source IP',
+                  `${selectedEvent.srcIp ?? '—'}${selectedEvent.srcPort ? `:${selectedEvent.srcPort}` : ''}`,
+                ],
+                [
+                  'Dest IP',
+                  `${selectedEvent.dstIp ?? '—'}${selectedEvent.dstPort ? `:${selectedEvent.dstPort}` : ''}`,
+                ],
                 ['Host', selectedEvent.host ?? '—'],
                 ['User / Actor', selectedEvent.username ?? '—'],
                 ['Protocol', selectedEvent.protocol ?? '—'],
                 ['Process', selectedEvent.processName ?? '—'],
               ].map(([k, v]) => (
-                <div key={k} className="p-2.5 border border-vg-border bg-vg-void rounded-[2px]">
+                <div
+                  key={k}
+                  className="rounded-xl border border-white/[0.08] bg-[#040a0a]/80 p-3"
+                >
                   <div className="text-[10px] uppercase text-vg-text-dim">{k}</div>
-                  <div className="text-vg-text mt-0.5 break-all tabular-nums">{v}</div>
+                  <div className="mt-0.5 break-all text-vg-text tabular-nums">{v}</div>
                 </div>
               ))}
             </div>
 
             <div>
-              <div className="text-[10px] font-mono uppercase tracking-[0.1em] text-vg-text-muted mb-1.5">
+              <div className="mb-1.5 font-mono text-[10px] uppercase tracking-[0.1em] text-vg-text-muted">
                 Raw Log (Line #{selectedEvent.lineNumber})
               </div>
-              <pre className="p-3 bg-[#050709] border border-vg-border-strong text-[11px] font-mono text-vg-emerald-bright whitespace-pre-wrap break-all rounded-[2px]">
+              <pre className="whitespace-pre-wrap break-all rounded-xl border border-[#2dd4bf]/20 bg-[#020606] p-3.5 font-mono text-[11px] text-vg-emerald-bright">
                 {selectedEvent.rawMessage}
               </pre>
             </div>
 
-            <div className="flex flex-wrap gap-2 pt-2 border-t border-vg-border">
+            <div className="flex flex-wrap gap-2 border-t border-white/[0.06] pt-3">
               {selectedEvent.srcIp && (
                 <Button
                   variant="primary"
@@ -550,7 +714,7 @@ export function OverviewPage() {
                     setSelectedEvent(null);
                   }}
                 >
-                  <Crosshair className="w-3.5 h-3.5" />
+                  <Crosshair className="h-3.5 w-3.5" />
                   Filter by IP
                 </Button>
               )}
