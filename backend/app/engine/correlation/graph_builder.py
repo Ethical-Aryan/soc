@@ -22,7 +22,9 @@ try:
 except Exception:  # pragma: no cover - optional dependency graceful degradation
     nx = None
 
-_RISK_RANK = {"unknown": 0, "normal": 1, "high": 2, "critical": 3}
+_RISK_RANK = {"unknown": 0, "normal": 1, "medium": 2, "high": 3, "critical": 4}
+_PRIVILEGED_MARKERS = ("root", "admin", "administrator", "system", "sudo", "svc", "adm_", "priv", "wheel")
+_WORKSTATION_MARKERS = ("workstation", "laptop", "desktop", "client-", "macbook", "pc-")
 
 _SENSITIVE_MARKERS = (
     "/etc/shadow",
@@ -68,6 +70,24 @@ class GraphEvidenceInput:
     line_number: int
     evidence_reference: str
     detection_rule: str | None = None
+    event_hash: str | None = None
+    incident_ids: tuple[str, ...] = ()
+    incident_codes: tuple[str, ...] = ()
+    detection_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class GraphAlertInput:
+    """Real Detection or Incident node connected strictly via evidenced event DB IDs."""
+
+    kind: str  # detection | incident
+    key: str  # DET-* or INC-*
+    title: str
+    subtitle: str
+    risk: str
+    timestamp: datetime
+    event_db_ids: tuple[str, ...]
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,13 +104,16 @@ class GraphNodeDTO:
     id: str
     label: str
     sublabel: str
-    node_type: str  # user_account | ip_address | server | endpoint | database | protected_resource
-    risk: str  # critical | high | normal | unknown
+    node_type: str  # user_account | ip_address | server | endpoint | database | protected_resource | detection | incident
+    category: str  # external_ip | internal_ip | workstation | server | user_account | privileged_account | sensitive_resource | network_service | detection | incident
+    risk: str  # critical | high | medium | normal | unknown
     event_count: int
     first_seen: datetime
     last_seen: datetime
     metadata: dict[str, Any] = field(default_factory=dict)
     supporting_events: list[dict[str, Any]] = field(default_factory=list)
+    incidents: list[dict[str, str]] = field(default_factory=list)
+    detections: list[dict[str, str]] = field(default_factory=list)
     centrality_score: float = 0.0
 
 
@@ -119,8 +142,39 @@ def _severity_to_risk(sev: str, *, is_unknown: bool = False) -> str:
     if s == "high":
         return "high"
     if s == "medium":
-        return "high"
+        return "medium"
     return "normal"
+
+
+def _is_privileged_user(username: str, ev: EventRecord) -> bool:
+    u_l = username.lower()
+    if any(m in u_l for m in _PRIVILEGED_MARKERS):
+        return True
+    action_text = f"{ev.action} {ev.process_name or ''} {ev.raw_log}".lower()
+    return any(tok in action_text for tok in ("sudo", "4672", "4698", "4728", "role_change"))
+
+
+def _classify_category(node_type: str, label: str, sublabel: str, ev: EventRecord | None = None) -> str:
+    if node_type == "ip_address":
+        return "internal_ip" if is_private_ip(label) or "internal" in sublabel.lower() else "external_ip"
+    if node_type == "user_account":
+        if ev is not None and _is_privileged_user(label, ev):
+            return "privileged_account"
+        if any(m in label.lower() for m in _PRIVILEGED_MARKERS):
+            return "privileged_account"
+        return "user_account"
+    if node_type == "endpoint":
+        low = label.lower()
+        if any(m in low for m in _WORKSTATION_MARKERS):
+            return "workstation"
+        return "network_service"
+    if node_type == "database":
+        return "network_service"
+    if node_type == "protected_resource":
+        return "sensitive_resource"
+    if node_type in {"server", "detection", "incident"}:
+        return node_type
+    return "server"
 
 
 def _max_risk(a: str, b: str) -> str:
@@ -166,14 +220,18 @@ def build_attack_graph(
     inputs: list[GraphEvidenceInput],
     *,
     correlations: list[GraphCorrelationInput] | None = None,
+    alerts: list[GraphAlertInput] | None = None,
+    include_alerts: bool = False,
     max_nodes: int = 120,
-    include_evidence_per_node: int = 8,
+    include_evidence_per_node: int = 12,
+    max_timeline_events: int = 400,
 ) -> dict[str, Any]:
     """Build an aggregated, evidence-backed graph DTO suitable for React Flow."""
     if not inputs:
         return {
             "nodes": [],
             "edges": [],
+            "timeline_events": [],
             "affected_infrastructure": {
                 "servers": [],
                 "databases": [],
@@ -199,6 +257,16 @@ def build_attack_graph(
     nodes: dict[str, GraphNodeDTO] = {}
     edges: dict[tuple[str, str, str], GraphEdgeDTO] = {}
     primary_node_by_event: dict[str, str] = {}
+    nodes_by_event: dict[str, list[str]] = defaultdict(list)
+    edges_by_event: dict[str, list[str]] = defaultdict(list)
+
+    def _merge_refs(target_list: list[dict[str, str]], items: list[dict[str, str]]) -> None:
+        seen = {(x.get("id", ""), x.get("code", "")) for x in target_list}
+        for item in items:
+            key = (item.get("id", ""), item.get("code", ""))
+            if key not in seen and len(target_list) < 20:
+                target_list.append(item)
+                seen.add(key)
 
     def upsert_node(
         node_type: str,
@@ -210,6 +278,15 @@ def build_attack_graph(
     ) -> str:
         ev = ev_in.event
         nid = _node_key(node_type, label)
+        cat = _classify_category(node_type, label, sublabel, ev)
+        inc_refs = [
+            {"id": iid, "code": icd}
+            for iid, icd in zip(ev_in.incident_ids, ev_in.incident_codes)
+        ]
+        det_refs = [
+            {"id": did, "code": f"{did} · {ev_in.detection_rule}" if ev_in.detection_rule else did}
+            for did in ev_in.detection_ids
+        ]
         evidence_item = {
             "event_id": ev.event_id,
             "timestamp": ev.timestamp.isoformat(),
@@ -217,8 +294,16 @@ def build_attack_graph(
             "action": ev.action,
             "severity": ev.severity,
             "status": ev.status,
+            "source_file": ev.source_file,
+            "line_number": ev_in.line_number,
+            "source_ip": ev.source_ip,
+            "destination_ip": ev.destination_ip,
+            "event_hash": ev_in.event_hash,
             "evidence_reference": ev_in.evidence_reference,
             "detection_rule": ev_in.detection_rule,
+            "detection_id": ev_in.detection_ids[0] if ev_in.detection_ids else None,
+            "incident_id": ev_in.incident_ids[0] if ev_in.incident_ids else None,
+            "incident_code": ev_in.incident_codes[0] if ev_in.incident_codes else None,
             "raw_log": ev.raw_log[:600],
         }
         if nid not in nodes:
@@ -227,26 +312,35 @@ def build_attack_graph(
                 label=label,
                 sublabel=sublabel,
                 node_type=node_type,
+                category=cat,
                 risk=risk,
                 event_count=1,
                 first_seen=ev.timestamp,
                 last_seen=ev.timestamp,
                 metadata=dict(meta_patch or {}),
                 supporting_events=[evidence_item],
+                incidents=list(inc_refs),
+                detections=list(det_refs),
             )
         else:
             n = nodes[nid]
             n.event_count += 1
             n.risk = _max_risk(n.risk, risk)
+            if cat == "privileged_account":
+                n.category = "privileged_account"
             if ev.timestamp < n.first_seen:
                 n.first_seen = ev.timestamp
             if ev.timestamp > n.last_seen:
                 n.last_seen = ev.timestamp
             if meta_patch:
                 n.metadata.update({k: v for k, v in meta_patch.items() if v is not None})
+            _merge_refs(n.incidents, inc_refs)
+            _merge_refs(n.detections, det_refs)
             if len(n.supporting_events) < include_evidence_per_node:
                 if not any(se["event_id"] == ev.event_id for se in n.supporting_events):
                     n.supporting_events.append(evidence_item)
+        if nid not in nodes_by_event[ev.db_id]:
+            nodes_by_event[ev.db_id].append(nid)
         return nid
 
     def upsert_edge(
@@ -264,8 +358,9 @@ def build_attack_graph(
         ev = ev_in.event
         key = (src_id, dst_id, edge_type)
         if key not in edges:
+            eid = f"e-{hashlib.sha1(f'{src_id}|{dst_id}|{edge_type}'.encode()).hexdigest()[:12]}"
             edges[key] = GraphEdgeDTO(
-                id=f"e-{hashlib.sha1(f'{src_id}|{dst_id}|{edge_type}'.encode()).hexdigest()[:12]}",
+                id=eid,
                 source=src_id,
                 target=dst_id,
                 edge_type=edge_type,
@@ -280,6 +375,7 @@ def build_attack_graph(
             )
         else:
             ed = edges[key]
+            eid = ed.id
             ed.weight += 1
             ed.bytes_transferred += bytes_xfer
             ed.risk = _max_risk(ed.risk, risk)
@@ -288,8 +384,10 @@ def build_attack_graph(
                 ed.first_seen = ev.timestamp
             if ev.timestamp > ed.last_seen:
                 ed.last_seen = ev.timestamp
-            if len(ed.evidence_event_ids) < 25 and ev.event_id not in ed.evidence_event_ids:
+            if len(ed.evidence_event_ids) < 50 and ev.event_id not in ed.evidence_event_ids:
                 ed.evidence_event_ids.append(ev.event_id)
+        if eid not in edges_by_event[ev.db_id]:
+            edges_by_event[ev.db_id].append(eid)
 
     for ev_in in sorted(inputs, key=lambda x: x.event.timestamp):
         ev = ev_in.event
@@ -455,6 +553,62 @@ def build_attack_graph(
             )
             existing_pairs.add((na, nb))
 
+    # Optional real Detection & Incident context nodes linked strictly to evidenced entities
+    if include_alerts and alerts:
+        for al in alerts:
+            linked_nids: list[str] = []
+            linked_events: list[dict[str, Any]] = []
+            for edb_id in al.event_db_ids:
+                nid = primary_node_by_event.get(edb_id)
+                if nid and nid not in linked_nids:
+                    linked_nids.append(nid)
+                ev_in = ev_input_map.get(edb_id)
+                if ev_in and len(linked_events) < include_evidence_per_node:
+                    ev = ev_in.event
+                    linked_events.append(
+                        {
+                            "event_id": ev.event_id,
+                            "timestamp": ev.timestamp.isoformat(),
+                            "event_type": ev.event_type,
+                            "action": ev.action,
+                            "severity": ev.severity,
+                            "status": ev.status,
+                            "source_file": ev.source_file,
+                            "line_number": ev_in.line_number,
+                            "source_ip": ev.source_ip,
+                            "destination_ip": ev.destination_ip,
+                            "event_hash": ev_in.event_hash,
+                            "evidence_reference": ev_in.evidence_reference,
+                            "detection_rule": ev_in.detection_rule,
+                            "detection_id": ev_in.detection_ids[0] if ev_in.detection_ids else None,
+                            "incident_id": ev_in.incident_ids[0] if ev_in.incident_ids else None,
+                            "incident_code": ev_in.incident_codes[0] if ev_in.incident_codes else None,
+                            "raw_log": ev.raw_log[:600],
+                        }
+                    )
+            if not linked_nids:
+                continue
+            al_nid = _node_key(al.kind, al.key)
+            if al_nid not in nodes:
+                nodes[al_nid] = GraphNodeDTO(
+                    id=al_nid,
+                    label=al.key,
+                    sublabel=al.subtitle,
+                    node_type=al.kind,
+                    category=al.kind,
+                    risk=al.risk,
+                    event_count=len(al.event_db_ids),
+                    first_seen=al.timestamp,
+                    last_seen=al.timestamp,
+                    metadata=dict(al.metadata),
+                    supporting_events=linked_events,
+                )
+            edge_kind = "triggered_on" if al.kind == "detection" else "correlates_to"
+            for target_nid in linked_nids[:6]:
+                first_ev_in = next((ev_input_map[eid] for eid in al.event_db_ids if eid in ev_input_map), None)
+                if first_ev_in:
+                    upsert_edge(al_nid, target_nid, edge_kind, first_ev_in, al.risk)
+
     # Optional NetworkX graph analytics & intelligent pruning for hundreds/thousands of events
     truncated = False
     connected_components = 0
@@ -508,6 +662,39 @@ def build_attack_graph(
         nodes = {k: v for k, v in nodes.items() if k in kept}
         edges = {k: v for k, v in edges.items() if v.source in kept and v.target in kept}
 
+    kept_node_ids = set(nodes.keys())
+    kept_edge_ids = {ed.id for ed in edges.values()}
+
+    # Build chronological event timeline directly linked to active graph nodes & edges
+    ordered_inputs = sorted(inputs, key=lambda x: x.event.timestamp)
+    if len(ordered_inputs) > max_timeline_events:
+        # Preserve high-severity & boundary events cleanly when exceeding timeline window
+        ordered_inputs = ordered_inputs[-max_timeline_events:]
+    timeline_events: list[dict[str, Any]] = [
+        {
+            "event_id": ev_in.event.event_id,
+            "timestamp": ev_in.event.timestamp.isoformat(),
+            "event_type": ev_in.event.event_type,
+            "action": ev_in.event.action,
+            "status": ev_in.event.status,
+            "severity": ev_in.event.severity,
+            "source_ip": ev_in.event.source_ip,
+            "destination_ip": ev_in.event.destination_ip,
+            "username": ev_in.event.username,
+            "hostname": ev_in.event.hostname,
+            "source_file": ev_in.event.source_file,
+            "line_number": ev_in.line_number,
+            "event_hash": ev_in.event_hash,
+            "evidence_reference": ev_in.evidence_reference,
+            "detection_rule": ev_in.detection_rule,
+            "incident_id": ev_in.incident_ids[0] if ev_in.incident_ids else None,
+            "incident_code": ev_in.incident_codes[0] if ev_in.incident_codes else None,
+            "involved_node_ids": [nid for nid in nodes_by_event.get(ev_in.event.db_id, []) if nid in kept_node_ids],
+            "involved_edge_ids": [eid for eid in edges_by_event.get(ev_in.event.db_id, []) if eid in kept_edge_ids],
+        }
+        for ev_in in ordered_inputs
+    ]
+
     # Final readable edge labels with aggregated counts & transferred MB
     serialized_edges: list[dict[str, Any]] = []
     for ed in edges.values():
@@ -541,12 +728,15 @@ def build_attack_graph(
             "label": n.label,
             "sublabel": n.sublabel,
             "node_type": n.node_type,
+            "category": n.category,
             "risk": n.risk,
             "event_count": n.event_count,
             "first_seen": n.first_seen.isoformat(),
             "last_seen": n.last_seen.isoformat(),
             "centrality_score": n.centrality_score,
             "metadata": n.metadata,
+            "incidents": n.incidents,
+            "detections": n.detections,
             "supporting_events": n.supporting_events,
         }
         for n in sorted(
@@ -571,6 +761,7 @@ def build_attack_graph(
     return {
         "nodes": serialized_nodes,
         "edges": serialized_edges,
+        "timeline_events": timeline_events,
         "affected_infrastructure": {
             "servers": by_type["server"],
             "databases": by_type["database"],

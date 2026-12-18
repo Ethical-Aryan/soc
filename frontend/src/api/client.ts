@@ -721,7 +721,21 @@ export type BackendGraphNodeType =
   | 'server'
   | 'endpoint'
   | 'database'
-  | 'protected_resource';
+  | 'protected_resource'
+  | 'detection'
+  | 'incident';
+
+export type BackendGraphNodeCategory =
+  | 'external_ip'
+  | 'internal_ip'
+  | 'workstation'
+  | 'server'
+  | 'user_account'
+  | 'privileged_account'
+  | 'sensitive_resource'
+  | 'network_service'
+  | 'detection'
+  | 'incident';
 
 export type BackendGraphEdgeType =
   | 'login_from'
@@ -729,32 +743,69 @@ export type BackendGraphEdgeType =
   | 'accessed'
   | 'modified'
   | 'transferred_data_to'
-  | 'related_security_event';
+  | 'related_security_event'
+  | 'triggered_on'
+  | 'correlates_to';
 
-export type BackendGraphRisk = 'critical' | 'high' | 'normal' | 'unknown';
+export type BackendGraphRisk = 'critical' | 'high' | 'medium' | 'normal' | 'unknown';
+
+export interface BackendGraphSupportingEvent {
+  event_id: string;
+  timestamp: string;
+  event_type: string;
+  action: string;
+  severity: string;
+  status: string;
+  source_file?: string;
+  line_number?: number;
+  source_ip?: string | null;
+  destination_ip?: string | null;
+  event_hash?: string | null;
+  evidence_reference: string;
+  detection_rule: string | null;
+  detection_id?: string | null;
+  incident_id?: string | null;
+  incident_code?: string | null;
+  raw_log: string;
+}
 
 export interface BackendGraphNode {
   id: string;
   label: string;
   sublabel: string;
   node_type: BackendGraphNodeType;
+  category?: BackendGraphNodeCategory;
   risk: BackendGraphRisk;
   event_count: number;
   first_seen: string;
   last_seen: string;
   centrality_score: number;
   metadata: Record<string, string | null>;
-  supporting_events: Array<{
-    event_id: string;
-    timestamp: string;
-    event_type: string;
-    action: string;
-    severity: string;
-    status: string;
-    evidence_reference: string;
-    detection_rule: string | null;
-    raw_log: string;
-  }>;
+  incidents?: Array<{ id: string; code: string }>;
+  detections?: Array<{ id: string; code: string }>;
+  supporting_events: BackendGraphSupportingEvent[];
+}
+
+export interface BackendGraphTimelineEvent {
+  event_id: string;
+  timestamp: string;
+  event_type: string;
+  action: string;
+  status: string;
+  severity: string;
+  source_ip: string | null;
+  destination_ip: string | null;
+  username: string | null;
+  hostname: string | null;
+  source_file: string;
+  line_number: number;
+  event_hash: string | null;
+  evidence_reference: string;
+  detection_rule: string | null;
+  incident_id: string | null;
+  incident_code: string | null;
+  involved_node_ids: string[];
+  involved_edge_ids: string[];
 }
 
 export interface BackendGraphEdge {
@@ -775,6 +826,7 @@ export interface BackendGraphEdge {
 export interface BackendGraphResponse {
   nodes: BackendGraphNode[];
   edges: BackendGraphEdge[];
+  timeline_events?: BackendGraphTimelineEvent[];
   affected_infrastructure: {
     servers: string[];
     databases: string[];
@@ -805,6 +857,7 @@ export function fetchBackendGraph(
     date_from?: string;
     date_to?: string;
     max_nodes?: number;
+    include_alerts?: boolean;
   } = {},
 ): Promise<BackendGraphResponse> {
   const qs = new URLSearchParams();
@@ -813,8 +866,19 @@ export function fetchBackendGraph(
   if (params.date_from) qs.set('date_from', params.date_from);
   if (params.date_to) qs.set('date_to', params.date_to);
   if (params.max_nodes) qs.set('max_nodes', String(params.max_nodes));
+  if (params.include_alerts) qs.set('include_alerts', 'true');
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return requestJson<BackendGraphResponse>(`/graph${suffix}`, { token });
+}
+
+export function fetchBackendGraphNeighbors(
+  token: string,
+  params: { label: string; node_type?: string; include_alerts?: boolean },
+): Promise<BackendGraphResponse> {
+  const qs = new URLSearchParams({ label: params.label });
+  if (params.node_type) qs.set('node_type', params.node_type);
+  if (params.include_alerts) qs.set('include_alerts', 'true');
+  return requestJson<BackendGraphResponse>(`/graph/neighbors?${qs.toString()}`, { token });
 }
 
 export interface BackendAssistantCitation {

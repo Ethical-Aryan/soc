@@ -82,3 +82,44 @@ def test_attack_graph_demo_scenario_end_to_end_and_export(db_and_client):
     assert "attachment" in exp.headers.get("content-disposition", "")
     exported_json = json.loads(exp.content)
     assert exported_json["export_sha256"] == iso.json()["export_sha256"]
+
+    # Enriched forensic workspace mode: include_alerts + timeline_events + categories + neighbors + isolation
+    rich_res = client.get("/api/graph?include_alerts=true", headers=headers)
+    assert rich_res.status_code == 200
+    rich = rich_res.json()
+    categories = {n["category"] for n in rich["nodes"]}
+    assert "external_ip" in categories
+    assert "privileged_account" in categories
+    assert "sensitive_resource" in categories
+    assert "detection" in categories
+    assert "incident" in categories
+    assert len(rich["timeline_events"]) == 12
+    assert rich["timeline_events"][0]["involved_node_ids"]
+
+    # Double-click neighborhood expansion returns 1-hop connected entities without leaking other tenants
+    nb_res = client.get("/api/graph/neighbors?label=k.verma_svc&node_type=user_account&include_alerts=true", headers=headers)
+    assert nb_res.status_code == 200
+    nb = nb_res.json()
+    assert any(n["label"] == "k.verma_svc" for n in nb["nodes"])
+    assert len(nb["edges"]) >= 2
+
+    # Separate workspace cannot see alpha workspace graph or neighbors
+    client.post(
+        "/api/auth/register",
+        json={
+            "email": "other_ws@vaultguard.dev",
+            "username": "other_ws_user",
+            "full_name": "Other Workspace",
+            "password": "StrongPassword!123",
+            "workspace_id": "ws-other-isolated",
+        },
+    )
+    other_tok = client.post(
+        "/api/auth/login",
+        json={"email": "other_ws@vaultguard.dev", "password": "StrongPassword!123"},
+    ).json()["access_token"]
+    other_headers = {"Authorization": f"Bearer {other_tok}"}
+
+    assert client.get("/api/graph?include_alerts=true", headers=other_headers).json()["nodes"] == []
+    assert client.get("/api/graph/neighbors?label=k.verma_svc", headers=other_headers).json()["nodes"] == []
+    assert client.get(f"/api/incidents/{inc_id}/graph", headers=other_headers).status_code == 404

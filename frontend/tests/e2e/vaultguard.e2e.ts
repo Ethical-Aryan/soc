@@ -6,6 +6,8 @@ import { expect, test } from '@playwright/test';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEMO_LOG_PATH = path.resolve(__dirname, '../../../backend/sample_logs/attack_graph_demo.json');
+const CSV_LOG_PATH = path.resolve(__dirname, '../../../backend/sample_logs/auth/sample_auth_events.csv');
+const ARTIFACT_DIR = 'C:/Users/lenovo/.gemini/antigravity/brain/6cd30b5d-644f-4224-8068-1663870a72f0';
 
 test.describe('VAULTGUARD Comprehensive Live API E2E Suite', () => {
   test('1. invalid login error handling, valid login, logout, and JWT revocation', async ({ page, request }) => {
@@ -138,11 +140,51 @@ test.describe('VAULTGUARD Comprehensive Live API E2E Suite', () => {
     await page.getByRole('button', { name: /Append Note/i }).click();
     await expect(page.getByText(noteText)).toBeVisible();
 
-    // Timeline, Attack Graph, Vault & Custody
+    // Timeline, Interactive Attack Graph Workspace, Vault & Custody
     await page.getByRole('link', { name: 'Timeline' }).click();
     await expect(page.getByText(/Chronological|Timeline/i).first()).toBeVisible();
     await page.getByRole('link', { name: 'Attack Graph' }).click();
-    await expect(page.getByText(/Attack Graph|Correlation/i).first()).toBeVisible();
+    await expect(page.getByText(/Attack Graph Investigation/i)).toBeVisible();
+    await expect(page.getByText('198.51.100.77').first()).toBeVisible();
+
+    // Select an entity node and verify Evidence Inspector + real metadata
+    await page.locator('.react-flow__node', { hasText: '198.51.100.77' }).first().click();
+    await expect(page.getByText(/Forensic Source Evidence/i)).toBeVisible();
+    await expect(page.getByText(/attack_graph_demo\.json/i).first()).toBeVisible();
+    await page.getByRole('button', { name: /Investigate Neighbors/i }).click();
+
+    // Capture main workspace screenshot
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'attack_graph_workspace.png'), fullPage: false });
+
+    // Switch layout & test Attack Path Mode (both connected & disconnected feedback)
+    await page.getByLabel('Select graph layout').selectOption('hierarchical');
+    await page.getByRole('button', { name: /Attack Path Mode/i }).click();
+    const srcSelect = page.getByLabel('Attack path source entity');
+    const dstSelect = page.getByLabel('Attack path target entity');
+    const srcVal = await srcSelect.locator('option', { hasText: '198.51.100.77' }).getAttribute('value');
+    const dstVal = await dstSelect.locator('option', { hasText: 'payroll_archive' }).getAttribute('value');
+    if (srcVal && dstVal) {
+      await srcSelect.selectOption(srcVal);
+      await dstSelect.selectOption(dstVal);
+      await expect(page.getByText(/evidenced sequence/i)).toBeVisible();
+    }
+    await page.waitForTimeout(350);
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'attack_graph_path_mode.png'), fullPage: false });
+
+    // Disconnected entity check -> must never invent a path
+    const isoVal = await dstSelect.locator('option', { hasText: 'unverified-relay' }).getAttribute('value');
+    if (srcVal && isoVal) {
+      await dstSelect.selectOption(isoVal);
+      await expect(page.getByText(/No Connected Path Available/i)).toBeVisible();
+    }
+
+    // Timeline playback scrubber & Insights tab
+    await page.getByRole('button', { name: /Play timeline playback/i }).click();
+    await expect(page.getByText(/Step \d+ \/ 12/i)).toBeVisible();
+    await page.getByRole('button', { name: /Full View/i }).click();
+    await page.getByRole('button', { name: /^Insights$/i }).click();
+    await expect(page.getByText(/Evidence-Backed Observations/i)).toBeVisible();
+
     await page.getByRole('link', { name: 'Infra & Vault' }).click();
     await expect(page.getByText('Infrastructure & Vault')).toBeVisible();
     await expect(page.getByText(/Append-Only Chain of Custody Ledger/i)).toBeVisible();
@@ -202,6 +244,16 @@ test.describe('VAULTGUARD Comprehensive Live API E2E Suite', () => {
     await expect(betaPage.getByText(/No incidents reconstructed yet/i)).toBeVisible();
     await betaPage.getByRole('link', { name: 'Reports' }).click();
     await expect(betaPage.getByText(/No reports generated yet/i)).toBeVisible();
+    await betaPage.getByRole('link', { name: 'Attack Graph' }).click();
+    await expect(betaPage.getByText(/No Attack Graph Entities/i)).toBeVisible();
+
+    // Verify synthetic CSV dataset reflects accurately on Attack Graph in isolated Beta workspace
+    await betaPage.getByRole('link', { name: 'Log Ingestion' }).click();
+    await betaPage.locator('input[type="file"]').setInputFiles(CSV_LOG_PATH);
+    await betaPage.getByRole('button', { name: /Upload & Normalize/i }).click();
+    await expect(betaPage.getByText('sample_auth_events.csv').first()).toBeVisible();
+    await betaPage.getByRole('link', { name: 'Attack Graph' }).click();
+    await expect(betaPage.getByText('198.51.100.42').first()).toBeVisible();
     await ctxBeta.close();
 
     expect(pageErrors).toEqual([]);
@@ -220,10 +272,14 @@ test.describe('VAULTGUARD Comprehensive Live API E2E Suite', () => {
     await page.getByRole('button', { name: /^Sign In$/i }).click();
     await expect(page).toHaveURL(/\/dashboard/);
 
+    await page.getByRole('button', { name: /Attack Graph/i }).click();
+    await expect(page.getByText(/Attack Graph Investigation/i)).toBeVisible();
+
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
     );
     expect(overflow).toBeLessThanOrEqual(4);
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'attack_graph_mobile.png'), fullPage: false });
     expect(errors).toEqual([]);
     await mobileCtx.close();
   });

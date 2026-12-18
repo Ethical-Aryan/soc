@@ -1,61 +1,68 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import dagre from '@dagrejs/dagre';
 import {
   Background,
   BackgroundVariant,
   Controls,
-  MarkerType,
   MiniMap,
   ReactFlow,
-  type Edge,
+  ReactFlowProvider,
+  useReactFlow,
+  type OnNodesChange,
 } from '@xyflow/react';
-import { ArrowDown, ArrowRight, Download, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
 import {
+  Clock,
+  Download,
+  Layers,
+  Maximize2,
+  PanelRightClose,
+  PanelRightOpen,
+  RefreshCw,
+  RotateCcw,
+  Route,
+  Search,
+  ShieldAlert,
+} from 'lucide-react';
+import {
+  API_BASE_URL,
   ApiRequestError,
   fetchBackendGraph,
+  fetchBackendGraphNeighbors,
   listBackendIncidents,
-  type BackendGraphEdge,
   type BackendGraphNode,
-  type BackendGraphNodeType,
+  type BackendGraphNodeCategory,
   type BackendGraphResponse,
   type BackendGraphRisk,
   type BackendIncidentBrief,
 } from '@/api/client';
 import { EmptyState, TableSkeleton } from '@/components/feedback/Feedback';
-import {
-  Button,
-  Input,
-  PageHeader,
-  Panel,
-  Select,
-} from '@/components/ui/Primitives';
+import { Button, Input, PageHeader, Select } from '@/components/ui/Primitives';
 import { AttackNodeCard, type VaultAttackNode } from '@/features/graph/AttackNodeCard';
+import { GraphInspectorPanel, type InspectorTab } from '@/features/graph/GraphInspectorPanel';
+import { GraphTimelineBar } from '@/features/graph/GraphTimelineBar';
+import {
+  CATEGORY_LABELS,
+  RISK_COLORS,
+  type GraphLayoutMode,
+} from '@/features/graph/graphTypes';
+import {
+  buildFilteredAndGroupedGraph,
+  buildReactFlowElements,
+  computeGraphPositions,
+  deriveGraphInsights,
+  findAttackPath,
+  mergeGraphNeighborhood,
+  resolveNodeCategory,
+} from '@/features/graph/graphUtils';
 import { useVaultStore } from '@/services/useVaultStore';
 import { cn } from '@/utils/cn';
-import { formatUtcTimestamp, truncateHash } from '@/utils/format';
 
 const NODE_TYPES = { vaultNode: AttackNodeCard };
-
-const NODE_LAYER_OPTIONS: Array<{ key: BackendGraphNodeType; label: string }> = [
-  { key: 'user_account', label: 'User Accounts' },
-  { key: 'ip_address', label: 'IP Addresses' },
-  { key: 'server', label: 'Servers' },
-  { key: 'endpoint', label: 'Endpoints' },
-  { key: 'database', label: 'Databases' },
-  { key: 'protected_resource', label: 'Protected Resources' },
-];
-
-const RISK_COLORS: Record<BackendGraphRisk, string> = {
-  critical: '#ef4444',
-  high: '#f59e0b',
-  normal: '#94a3b8',
-  unknown: '#475569',
-};
 
 const EMPTY_GRAPH: BackendGraphResponse = {
   nodes: [],
   edges: [],
+  timeline_events: [],
   affected_infrastructure: {
     servers: [],
     databases: [],
@@ -78,598 +85,904 @@ const EMPTY_GRAPH: BackendGraphResponse = {
   export_sha256: '',
 };
 
-function layoutWithDagre(
-  rawNodes: BackendGraphNode[],
-  rawEdges: BackendGraphEdge[],
-  direction: 'LR' | 'TB',
-  searchTerm: string,
-): { nodes: VaultAttackNode[]; edges: Edge[] } {
-  const g = new dagre.graphlib.Graph();
-  g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir: direction, nodesep: 42, ranksep: 96 });
+const LAYOUT_OPTIONS: Array<{ value: GraphLayoutMode; label: string }> = [
+  { value: 'dagre_lr', label: 'Left-to-Right Flow' },
+  { value: 'dagre_tb', label: 'Top-to-Bottom Flow' },
+  { value: 'hierarchical', label: 'Attack Stage Layers' },
+  { value: 'force', label: 'Force-Directed' },
+  { value: 'circular', label: 'Circular Ring' },
+];
 
-  const nodeW = 232;
-  const nodeH = 102;
-  rawNodes.forEach((n) => g.setNode(n.id, { width: nodeW, height: nodeH }));
-  rawEdges.forEach((e) => g.setEdge(e.source, e.target));
-  dagre.layout(g);
+const EDGE_TYPE_OPTIONS = [
+  { value: 'all', label: 'All Relationships' },
+  { value: 'login_from', label: 'login_from' },
+  { value: 'connected_to', label: 'connected_to' },
+  { value: 'accessed', label: 'accessed' },
+  { value: 'modified', label: 'modified' },
+  { value: 'transferred_data_to', label: 'transferred_data_to' },
+  { value: 'related_security_event', label: 'related_security_event' },
+  { value: 'triggered_on', label: 'triggered_on' },
+  { value: 'correlates_to', label: 'correlates_to' },
+];
 
-  const q = searchTerm.trim().toLowerCase();
-  const nodes: VaultAttackNode[] = rawNodes.map((n) => {
-    const pos = g.node(n.id);
-    const dimmed = Boolean(q) && !n.label.toLowerCase().includes(q) && !n.node_type.includes(q);
-    return {
-      id: n.id,
-      type: 'vaultNode',
-      position: { x: (pos?.x ?? 0) - nodeW / 2, y: (pos?.y ?? 0) - nodeH / 2 },
-      data: {
-        label: n.label,
-        sublabel: n.sublabel,
-        nodeType: n.node_type,
-        risk: n.risk,
-        eventCount: n.event_count,
-        centrality: n.centrality_score,
-        dimmed,
-      },
-    };
-  });
-
-  const edges: Edge[] = rawEdges.map((e) => {
-    const color = RISK_COLORS[e.risk] ?? '#94a3b8';
-    return {
-      id: e.id,
-      source: e.source,
-      target: e.target,
-      label: e.label,
-      type: 'smoothstep',
-      animated: e.edge_type === 'transferred_data_to',
-      style: {
-        stroke: color,
-        strokeWidth: Math.min(3, 1.3 + Math.log2(Math.max(1, e.weight)) * 0.45),
-        strokeDasharray: e.is_uncertain ? '5 4' : undefined,
-      },
-      labelStyle: { fill: '#cbd5e1', fontSize: 10, fontFamily: 'JetBrains Mono' },
-      labelBgStyle: { fill: '#040a0a', fillOpacity: 0.94 },
-      labelBgPadding: [4, 2] as [number, number],
-      markerEnd: { type: MarkerType.ArrowClosed, color, width: 13, height: 13 },
-    };
-  });
-
-  return { nodes, edges };
-}
-
-export function GraphPage() {
+function GraphWorkspaceInner() {
   const [searchParams] = useSearchParams();
   const apiToken = useVaultStore((s) => s.apiToken);
   const refreshTick = useVaultStore((s) => s.refreshTick);
+  const { fitView, setCenter } = useReactFlow();
 
-  const [direction, setDirection] = useState<'LR' | 'TB'>('LR');
-  const [riskFilter, setRiskFilter] = useState<'all' | BackendGraphRisk>('all');
-  const [searchTerm, setSearchTerm] = useState('');
-  const [showDetails, setShowDetails] = useState(false);
-  const [enabledTypes, setEnabledTypes] = useState<Set<BackendGraphNodeType>>(
-    () => new Set(NODE_LAYER_OPTIONS.map((o) => o.key)),
-  );
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
-
-  const [liveIncidents, setLiveIncidents] = useState<BackendIncidentBrief[]>([]);
+  const [layoutMode, setLayoutMode] = useState<GraphLayoutMode>('dagre_lr');
+  const [includeAlerts, setIncludeAlerts] = useState(true);
   const [isolatedIncidentId, setIsolatedIncidentId] = useState<string>(
     searchParams.get('incident') ?? '',
   );
-  const [severityQuery, setSeverityQuery] = useState<string>('all');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
+  const [riskFilter, setRiskFilter] = useState<'all' | BackendGraphRisk>('all');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | BackendGraphNodeCategory>('all');
+  const [edgeTypeFilter, setEdgeTypeFilter] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [collapsedCategories, setCollapsedCategories] = useState<Set<BackendGraphNodeCategory>>(
+    () => new Set(),
+  );
+
+  const [showTimeline, setShowTimeline] = useState(true);
+  const [showInspector, setShowInspector] = useState(true);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('inspector');
+
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [expandingNodeId, setExpandingNodeId] = useState<string | null>(null);
+  const [manualPositions, setManualPositions] = useState<Record<string, { x: number; y: number }>>({});
+
+  // Attack path mode state
+  const [attackPathMode, setAttackPathMode] = useState(false);
+  const [pathSourceId, setPathSourceId] = useState('');
+  const [pathTargetId, setPathTargetId] = useState('');
+
+  // Chronological timeline state
+  const [timelineActiveMode, setTimelineActiveMode] = useState(false);
+  const [timelinePlaying, setTimelinePlaying] = useState(false);
+  const [timelineCursor, setTimelineCursor] = useState(0);
+  const [timelineSpeed, setTimelineSpeed] = useState<1 | 2 | 4>(1);
+  const [timelineEventType, setTimelineEventType] = useState('all');
+  const [timelineSeverity, setTimelineSeverity] = useState('all');
+
+  const [liveIncidents, setLiveIncidents] = useState<BackendIncidentBrief[]>([]);
   const [liveGraph, setLiveGraph] = useState<BackendGraphResponse | null>(null);
   const [liveBusy, setLiveBusy] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  const loadLiveGraph = useCallback(async (
-    token: string,
-    opts?: { incidentId?: string; sev?: string; from?: string; to?: string },
-  ) => {
-    setLiveBusy(true);
-    setLiveError(null);
-    try {
-      const data = await fetchBackendGraph(token, {
-        incident_id: opts?.incidentId || undefined,
-        severity: opts?.sev && opts.sev !== 'all' ? opts.sev : undefined,
-        date_from: opts?.from ? new Date(opts.from).toISOString() : undefined,
-        date_to: opts?.to ? new Date(opts.to).toISOString() : undefined,
-        max_nodes: 120,
-      });
-      setLiveGraph(data);
-      setSelectedNodeId(data.nodes[0]?.id ?? null);
-      setSelectedEdgeId(null);
-    } catch (err) {
-      setLiveError(
-        err instanceof ApiRequestError
-          ? `[HTTP ${err.status || 'ERR'}] ${err.message}`
-          : 'Failed to load attack graph.',
-      );
-    } finally {
-      setLiveBusy(false);
-    }
-  }, []);
+  const loadGraph = useCallback(
+    async (
+      token: string,
+      opts?: { incidentId?: string; alerts?: boolean; preserveSelection?: boolean },
+    ) => {
+      setLiveBusy(true);
+      setLiveError(null);
+      try {
+        const data = await fetchBackendGraph(token, {
+          incident_id: opts?.incidentId || undefined,
+          max_nodes: 240,
+          include_alerts: opts?.alerts ?? includeAlerts,
+        });
+        setLiveGraph(data);
+        setManualPositions({});
+        setTimelinePlaying(false);
+        setTimelineActiveMode(false);
+        setTimelineCursor(0);
+        if (!opts?.preserveSelection) {
+          setSelectedNodeId(null);
+          setSelectedEdgeId(null);
+        }
+      } catch (err) {
+        setLiveError(
+          err instanceof ApiRequestError
+            ? `[HTTP ${err.status || 'ERR'}] ${err.message}`
+            : 'Failed to load attack graph.',
+        );
+      } finally {
+        setLiveBusy(false);
+      }
+    },
+    [includeAlerts],
+  );
 
   useEffect(() => {
     if (!apiToken) {
       setLiveIncidents([]);
       setLiveGraph(null);
-      setSelectedNodeId(null);
-      setSelectedEdgeId(null);
       return;
     }
     let cancelled = false;
     listBackendIncidents(apiToken)
-      .then((incs) => {
-        if (!cancelled) setLiveIncidents(incs.items);
+      .then((res) => {
+        if (!cancelled) setLiveIncidents(res.items);
       })
       .catch(() => {
         if (!cancelled) setLiveIncidents([]);
       });
-    void loadLiveGraph(apiToken, { incidentId: searchParams.get('incident') ?? '' });
+    void loadGraph(apiToken, {
+      incidentId: searchParams.get('incident') ?? '',
+      alerts: includeAlerts,
+    });
     return () => {
       cancelled = true;
     };
-  }, [apiToken, refreshTick, searchParams, loadLiveGraph]);
+  }, [apiToken, refreshTick, searchParams, includeAlerts, loadGraph]);
 
   const activeGraph = liveGraph ?? EMPTY_GRAPH;
 
-  const { nodes, edges } = useMemo(() => {
-    const keptNodes = activeGraph.nodes.filter((n) => {
-      if (!enabledTypes.has(n.node_type)) return false;
-      if (riskFilter !== 'all' && n.risk !== riskFilter) return false;
-      return true;
-    });
-    const keptIds = new Set(keptNodes.map((n) => n.id));
-    const keptEdges = activeGraph.edges.filter(
-      (e) => keptIds.has(e.source) && keptIds.has(e.target),
-    );
-    return layoutWithDagre(keptNodes, keptEdges, direction, searchTerm);
-  }, [activeGraph, enabledTypes, riskFilter, direction, searchTerm]);
+  const { nodes: filteredNodes, edges: filteredEdges } = useMemo(
+    () =>
+      buildFilteredAndGroupedGraph(
+        activeGraph.nodes,
+        activeGraph.edges,
+        {
+          risk: riskFilter,
+          category: categoryFilter,
+          edgeType: edgeTypeFilter,
+          searchQuery,
+        },
+        collapsedCategories,
+      ),
+    [activeGraph.nodes, activeGraph.edges, riskFilter, categoryFilter, edgeTypeFilter, searchQuery, collapsedCategories],
+  );
 
-  const selectedNode = activeGraph.nodes.find((n) => n.id === selectedNodeId) ?? null;
-  const selectedEdge = activeGraph.edges.find((e) => e.id === selectedEdgeId) ?? null;
+  // Compute layout coordinates ONLY when filtered topology or layout mode changes
+  const basePositions = useMemo(
+    () => computeGraphPositions(filteredNodes, filteredEdges, layoutMode),
+    [filteredNodes, filteredEdges, layoutMode],
+  );
 
-  const toggleNodeType = (t: BackendGraphNodeType) => {
-    setEnabledTypes((prev) => {
-      const next = new Set(prev);
-      if (next.has(t)) {
-        if (next.size > 1) next.delete(t);
-      } else {
-        next.add(t);
+  const mergedPositions = useMemo(() => {
+    const map = new Map(basePositions);
+    for (const [id, pos] of Object.entries(manualPositions)) {
+      if (map.has(id)) map.set(id, pos);
+    }
+    return map;
+  }, [basePositions, manualPositions]);
+
+  // Attack Path calculation strictly on filtered real relationships
+  const attackPath = useMemo(() => {
+    if (!attackPathMode && !pathSourceId && !pathTargetId) return null;
+    if (!pathSourceId || !pathTargetId) return null;
+    return findAttackPath(filteredNodes, filteredEdges, pathSourceId, pathTargetId);
+  }, [attackPathMode, pathSourceId, pathTargetId, filteredNodes, filteredEdges]);
+
+  // Chronological timeline filtering & playback mask
+  const rawTimeline = activeGraph.timeline_events ?? [];
+  const availableTimelineTypes = useMemo(
+    () => Array.from(new Set(rawTimeline.map((e) => e.event_type))).sort(),
+    [rawTimeline],
+  );
+  const filteredTimeline = useMemo(
+    () =>
+      rawTimeline.filter((e) => {
+        if (timelineEventType !== 'all' && e.event_type !== timelineEventType) return false;
+        if (timelineSeverity !== 'all' && e.severity.toLowerCase() !== timelineSeverity) return false;
+        return true;
+      }),
+    [rawTimeline, timelineEventType, timelineSeverity],
+  );
+
+  useEffect(() => {
+    if (!timelinePlaying || filteredTimeline.length === 0) return;
+    const stepMs = timelineSpeed === 4 ? 320 : timelineSpeed === 2 ? 650 : 1200;
+    const timer = window.setInterval(() => {
+      setTimelineCursor((prev) => {
+        if (prev >= filteredTimeline.length - 1) {
+          setTimelinePlaying(false);
+          return prev;
+        }
+        return prev + 1;
+      });
+    }, stepMs);
+    return () => window.clearInterval(timer);
+  }, [timelinePlaying, timelineSpeed, filteredTimeline.length]);
+
+  const { revealedNodes, revealedEdges, activeTlNodes, activeTlEdges } = useMemo(() => {
+    if (!timelineActiveMode || filteredTimeline.length === 0) {
+      return {
+        revealedNodes: null,
+        revealedEdges: null,
+        activeTlNodes: null,
+        activeTlEdges: null,
+      };
+    }
+    const maxIdx = Math.min(timelineCursor, filteredTimeline.length - 1);
+    const revN = new Set<string>();
+    const revE = new Set<string>();
+    for (let i = 0; i <= maxIdx; i++) {
+      const ev = filteredTimeline[i];
+      for (const nid of ev.involved_node_ids) revN.add(nid);
+      for (const eid of ev.involved_edge_ids) revE.add(eid);
+    }
+    const cur = filteredTimeline[maxIdx];
+    return {
+      revealedNodes: revN,
+      revealedEdges: revE,
+      activeTlNodes: new Set(cur.involved_node_ids),
+      activeTlEdges: new Set(cur.involved_edge_ids),
+    };
+  }, [timelineActiveMode, timelineCursor, filteredTimeline]);
+
+  const { rfNodes, rfEdges } = useMemo(
+    () =>
+      buildReactFlowElements({
+        nodes: filteredNodes,
+        edges: filteredEdges,
+        positions: mergedPositions,
+        layout: layoutMode,
+        selectedNodeId,
+        selectedEdgeId,
+        attackPath,
+        timelineRevealedNodes: revealedNodes,
+        timelineRevealedEdges: revealedEdges,
+        timelineActiveNodes: activeTlNodes,
+        timelineActiveEdges: activeTlEdges,
+      }),
+    [
+      filteredNodes,
+      filteredEdges,
+      mergedPositions,
+      layoutMode,
+      selectedNodeId,
+      selectedEdgeId,
+      attackPath,
+      revealedNodes,
+      revealedEdges,
+      activeTlNodes,
+      activeTlEdges,
+    ],
+  );
+
+  const insights = useMemo(
+    () => deriveGraphInsights(filteredNodes, filteredEdges),
+    [filteredNodes, filteredEdges],
+  );
+
+  const selectedNode = useMemo(
+    () => filteredNodes.find((n) => n.id === selectedNodeId) ?? null,
+    [filteredNodes, selectedNodeId],
+  );
+  const selectedEdge = useMemo(
+    () => filteredEdges.find((e) => e.id === selectedEdgeId) ?? null,
+    [filteredEdges, selectedEdgeId],
+  );
+
+  const focusCanvasOnNode = useCallback(
+    (nodeId: string) => {
+      setSelectedNodeId(nodeId);
+      setSelectedEdgeId(null);
+      setInspectorTab('inspector');
+      setShowInspector(true);
+      const pos = mergedPositions.get(nodeId);
+      if (pos) {
+        void setCenter(pos.x + 96, pos.y + 37, { zoom: 1.15, duration: 350 });
       }
-      return next;
-    });
+    },
+    [mergedPositions, setCenter],
+  );
+
+  const expandNeighbors = useCallback(
+    async (node: BackendGraphNode) => {
+      if (!apiToken || node.metadata?.is_group === 'true') return;
+      setExpandingNodeId(node.id);
+      setNotice(null);
+      try {
+        const neighborData = await fetchBackendGraphNeighbors(apiToken, {
+          label: node.label,
+          node_type: node.node_type,
+          include_alerts: includeAlerts,
+        });
+        setLiveGraph((prev) => {
+          const base = prev ?? EMPTY_GRAPH;
+          const merged = mergeGraphNeighborhood(
+            base.nodes,
+            base.edges,
+            base.timeline_events ?? [],
+            neighborData,
+          );
+          setNotice(
+            merged.addedNodeCount > 0
+              ? `Expanded ${node.label}: +${merged.addedNodeCount} connected entity(s).`
+              : `${node.label}: all workspace neighbors are already displayed.`,
+          );
+          return {
+            ...base,
+            nodes: merged.nodes,
+            edges: merged.edges,
+            timeline_events: merged.timeline,
+            metrics: {
+              ...base.metrics,
+              node_count: merged.nodes.length,
+              edge_count: merged.edges.length,
+            },
+          };
+        });
+      } catch (err) {
+        setLiveError(
+          err instanceof ApiRequestError
+            ? `[HTTP ${err.status}] ${err.message}`
+            : 'Failed to expand node neighborhood.',
+        );
+      } finally {
+        setExpandingNodeId(null);
+      }
+    },
+    [apiToken, includeAlerts],
+  );
+
+  const handleNodesChange: OnNodesChange<VaultAttackNode> = useCallback((changes) => {
+    for (const ch of changes) {
+      if (ch.type === 'position' && ch.position) {
+        const pos = ch.position;
+        setManualPositions((prev) => ({ ...prev, [ch.id]: pos }));
+      }
+    }
+  }, []);
+
+  const handleSearchFocus = () => {
+    if (!searchQuery.trim() || filteredNodes.length === 0) return;
+    focusCanvasOnNode(filteredNodes[0].id);
   };
 
-  const handleExportJson = () => {
-    const payload = {
-      exported_at: new Date().toISOString(),
-      ...activeGraph,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const resetWorkspace = () => {
+    setRiskFilter('all');
+    setCategoryFilter('all');
+    setEdgeTypeFilter('all');
+    setSearchQuery('');
+    setCollapsedCategories(new Set());
+    setSelectedNodeId(null);
+    setSelectedEdgeId(null);
+    setAttackPathMode(false);
+    setPathSourceId('');
+    setPathTargetId('');
+    setTimelinePlaying(false);
+    setTimelineActiveMode(false);
+    setTimelineCursor(0);
+    setManualPositions({});
+    setNotice(null);
+    if (apiToken) {
+      void loadGraph(apiToken, { incidentId: isolatedIncidentId, alerts: includeAlerts });
+    }
+  };
+
+  const exportJson = async () => {
+    if (!apiToken) return;
+    const qs = new URLSearchParams();
+    if (isolatedIncidentId) qs.set('incident_id', isolatedIncidentId);
+    const res = await fetch(
+      `${API_BASE_URL}/graph/export${qs.toString() ? `?${qs.toString()}` : ''}`,
+      { headers: { Authorization: `Bearer ${apiToken}` } },
+    );
+    if (!res.ok) return;
+    const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'vaultguard_attack_graph.json';
+    a.download = isolatedIncidentId
+      ? `vaultguard_graph_${isolatedIncidentId.slice(0, 8)}.json`
+      : 'vaultguard_graph.json';
     a.click();
     URL.revokeObjectURL(url);
   };
 
+  // Preserve visual scroll/fit on initial graph load and layout switches
+  const fitSignatureRef = useRef<string>('');
+  useEffect(() => {
+    const sig = `${activeGraph.export_sha256}:${layoutMode}`;
+    if (rfNodes.length > 0 && sig !== fitSignatureRef.current) {
+      fitSignatureRef.current = sig;
+      const t = window.setTimeout(() => {
+        void fitView({ padding: 0.14, duration: 250 });
+      }, 60);
+      return () => window.clearTimeout(t);
+    }
+  }, [rfNodes.length, activeGraph.export_sha256, layoutMode, fitView]);
+
+  const distinctCategoriesInGraph = useMemo(
+    () =>
+      Array.from(new Set(activeGraph.nodes.map((n) => resolveNodeCategory(n)))).sort(),
+    [activeGraph.nodes],
+  );
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-3 min-w-0">
       <PageHeader
-        title="Attack Graph"
+        title="Attack Graph Investigation"
+        description="Interactive forensic workspace for entity correlation, attack path tracing, and chronological evidence playback."
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Select
-              value={isolatedIncidentId}
-              onChange={(e) => {
-                const val = e.target.value;
-                setIsolatedIncidentId(val);
-                if (apiToken) {
-                  void loadLiveGraph(apiToken, {
-                    incidentId: val,
-                    sev: severityQuery,
-                    from: dateFrom,
-                    to: dateTo,
-                  });
-                }
-              }}
-              className="h-8 font-mono text-[11px]"
-              aria-label="Isolate incident"
-            >
-              <option value="">All Incidents</option>
-              {liveIncidents.map((inc) => (
-                <option key={inc.id} value={inc.id}>
-                  {inc.incident_code} ({inc.severity})
-                </option>
-              ))}
-            </Select>
-            <Select
-              value={riskFilter}
-              onChange={(e) => setRiskFilter(e.target.value as 'all' | BackendGraphRisk)}
-              className="h-8 font-mono text-[11px]"
-              aria-label="Risk class"
-            >
-              <option value="all">All Risk</option>
-              <option value="critical">Critical</option>
-              <option value="high">High-Risk</option>
-              <option value="normal">Normal</option>
-              <option value="unknown">Unknown</option>
-            </Select>
-            <div className="flex border border-vg-border rounded-[2px] bg-vg-surface">
-              <button
-                type="button"
-                onClick={() => setDirection('LR')}
-                className={cn(
-                  'inline-flex items-center gap-1 px-2 py-1.5 text-[10px] font-mono uppercase cursor-pointer border-r border-vg-border',
-                  direction === 'LR' ? 'bg-vg-emerald-bg text-vg-emerald-bright' : 'text-vg-text-secondary',
-                )}
-              >
-                <ArrowRight className="w-3 h-3" /> LR
-              </button>
-              <button
-                type="button"
-                onClick={() => setDirection('TB')}
-                className={cn(
-                  'inline-flex items-center gap-1 px-2 py-1.5 text-[10px] font-mono uppercase cursor-pointer',
-                  direction === 'TB' ? 'bg-vg-emerald-bg text-vg-emerald-bright' : 'text-vg-text-secondary',
-                )}
-              >
-                <ArrowDown className="w-3 h-3" /> TB
-              </button>
-            </div>
             <Button
-              variant={showDetails ? 'secondary' : 'ghost'}
+              variant="secondary"
               size="sm"
-              onClick={() => setShowDetails((v) => !v)}
+              onClick={() => void fitView({ padding: 0.16, duration: 300 })}
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              Details
+              <Maximize2 className="w-3.5 h-3.5" />
+              Fit View
+            </Button>
+            <Button variant="secondary" size="sm" onClick={resetWorkspace}>
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reset Graph
             </Button>
             <Button
               variant="secondary"
               size="sm"
-              disabled={activeGraph.nodes.length === 0}
-              onClick={handleExportJson}
+              onClick={() => void exportJson()}
+              disabled={!apiToken || activeGraph.nodes.length === 0}
             >
               <Download className="w-3.5 h-3.5" />
-              Export
+              Export JSON
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={liveBusy}
+              onClick={() =>
+                apiToken &&
+                void loadGraph(apiToken, { incidentId: isolatedIncidentId, alerts: includeAlerts })
+              }
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Refresh
             </Button>
           </div>
         }
       />
 
+      {/* Investigation Summary Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 font-mono">
+        <div className="border border-vg-border bg-[#040d0c] px-3 py-2">
+          <div className="text-[9.5px] uppercase text-vg-text-dim">Entities</div>
+          <div className="text-[15px] font-semibold text-vg-text tabular-nums">
+            {insights.totalEntities}
+          </div>
+        </div>
+        <div className="border border-vg-border bg-[#040d0c] px-3 py-2">
+          <div className="text-[9.5px] uppercase text-vg-text-dim">Relationships</div>
+          <div className="text-[15px] font-semibold text-vg-text tabular-nums">
+            {insights.totalRelationships}
+          </div>
+        </div>
+        <div className="border border-vg-border bg-[#040d0c] px-3 py-2">
+          <div className="text-[9.5px] uppercase text-vg-text-dim">Critical / High</div>
+          <div className="text-[15px] font-semibold text-[#f87171] tabular-nums">
+            {insights.criticalEntities} / {insights.highRiskEntities}
+          </div>
+        </div>
+        <div className="border border-vg-border bg-[#040d0c] px-3 py-2">
+          <div className="text-[9.5px] uppercase text-vg-text-dim">Components</div>
+          <div className="text-[15px] font-semibold text-[#5eead4] tabular-nums">
+            {insights.connectedComponents}
+          </div>
+        </div>
+        <div className="border border-vg-border bg-[#040d0c] px-3 py-2">
+          <div className="text-[9.5px] uppercase text-vg-text-dim">Most Connected</div>
+          <div className="text-[12px] font-semibold text-vg-text truncate mt-0.5">
+            {insights.mostConnectedEntity ? insights.mostConnectedEntity.label : 'None'}
+          </div>
+        </div>
+        <div className="border border-vg-border bg-[#040d0c] px-3 py-2">
+          <div className="text-[9.5px] uppercase text-vg-text-dim">Attack Path</div>
+          <div className="text-[12px] font-semibold text-[#fbbf24] truncate mt-0.5">
+            {attackPath?.found
+              ? `${attackPath.steps.length} hops traced`
+              : attackPathMode
+                ? 'Select src & dst'
+                : 'Inactive'}
+          </div>
+        </div>
+      </div>
+
+      {/* Investigation Toolbar */}
+      <div className="border border-vg-border bg-[#040d0c] p-2.5 space-y-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2">
+          <Select
+            aria-label="Incident scope selector"
+            value={isolatedIncidentId}
+            onChange={(e) => {
+              const id = e.target.value;
+              setIsolatedIncidentId(id);
+              if (apiToken) {
+                void loadGraph(apiToken, { incidentId: id, alerts: includeAlerts });
+              }
+            }}
+          >
+            <option value="">All Workspace Evidence</option>
+            {liveIncidents.map((inc) => (
+              <option key={inc.id} value={inc.id}>
+                {inc.incident_code} · {inc.severity.toUpperCase()}
+              </option>
+            ))}
+          </Select>
+
+          <Select
+            aria-label="Filter by risk level"
+            value={riskFilter}
+            onChange={(e) => setRiskFilter(e.target.value as 'all' | BackendGraphRisk)}
+          >
+            <option value="all">All Risk Levels</option>
+            <option value="critical">Critical</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="normal">Normal</option>
+            <option value="unknown">Unknown</option>
+          </Select>
+
+          <Select
+            aria-label="Filter by entity category"
+            value={categoryFilter}
+            onChange={(e) =>
+              setCategoryFilter(e.target.value as 'all' | BackendGraphNodeCategory)
+            }
+          >
+            <option value="all">All Entity Categories</option>
+            {(Object.keys(CATEGORY_LABELS) as BackendGraphNodeCategory[]).map((cat) => (
+              <option key={cat} value={cat}>
+                {CATEGORY_LABELS[cat]}
+              </option>
+            ))}
+          </Select>
+
+          <Select
+            aria-label="Filter by relationship type"
+            value={edgeTypeFilter}
+            onChange={(e) => setEdgeTypeFilter(e.target.value)}
+          >
+            {EDGE_TYPE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </Select>
+
+          <Select
+            aria-label="Select graph layout"
+            value={layoutMode}
+            onChange={(e) => {
+              setLayoutMode(e.target.value as GraphLayoutMode);
+              setManualPositions({});
+            }}
+          >
+            {LAYOUT_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </Select>
+
+          <form
+            className="flex gap-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSearchFocus();
+            }}
+          >
+            <Input
+              aria-label="Search graph entities"
+              placeholder="Find IP, user, host..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            <Button type="submit" variant="secondary" size="sm" aria-label="Focus search match">
+              <Search className="w-3.5 h-3.5" />
+            </Button>
+          </form>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-vg-border/60">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !attackPathMode;
+                setAttackPathMode(next);
+                if (next) {
+                  setInspectorTab('path');
+                  setShowInspector(true);
+                } else {
+                  setPathSourceId('');
+                  setPathTargetId('');
+                }
+              }}
+              className={cn(
+                'inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono border cursor-pointer',
+                attackPathMode
+                  ? 'border-[#f87171]/60 bg-[#f87171]/15 text-[#fecaca]'
+                  : 'border-vg-border bg-vg-void text-vg-text-muted hover:text-vg-text',
+              )}
+            >
+              <Route className="w-3 h-3" />
+              Attack Path Mode
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIncludeAlerts((prev) => !prev)}
+              className={cn(
+                'inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono border cursor-pointer',
+                includeAlerts
+                  ? 'border-[#fbbf24]/50 bg-[#fbbf24]/10 text-[#fde68a]'
+                  : 'border-vg-border bg-vg-void text-vg-text-muted hover:text-vg-text',
+              )}
+            >
+              <ShieldAlert className="w-3 h-3" />
+              Detections & Incidents
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowTimeline((v) => !v)}
+              className={cn(
+                'inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono border cursor-pointer',
+                showTimeline
+                  ? 'border-[#2dd4bf]/50 bg-[#0b2321] text-[#5eead4]'
+                  : 'border-vg-border bg-vg-void text-vg-text-muted hover:text-vg-text',
+              )}
+            >
+              <Clock className="w-3 h-3" />
+              Timeline
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowInspector((v) => !v)}
+              className={cn(
+                'inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono border cursor-pointer',
+                showInspector
+                  ? 'border-[#2dd4bf]/50 bg-[#0b2321] text-[#5eead4]'
+                  : 'border-vg-border bg-vg-void text-vg-text-muted hover:text-vg-text',
+              )}
+            >
+              {showInspector ? (
+                <PanelRightClose className="w-3 h-3" />
+              ) : (
+                <PanelRightOpen className="w-3 h-3" />
+              )}
+              Inspector
+            </button>
+          </div>
+
+          {/* Expandable / Collapsible Category Group Chips */}
+          {distinctCategoriesInGraph.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1 text-[10px] font-mono">
+              <span className="inline-flex items-center gap-1 text-vg-text-dim mr-1">
+                <Layers className="w-3 h-3" />
+                Groups:
+              </span>
+              {distinctCategoriesInGraph.map((cat) => {
+                const collapsed = collapsedCategories.has(cat);
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() =>
+                      setCollapsedCategories((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(cat)) next.delete(cat);
+                        else next.add(cat);
+                        return next;
+                      })
+                    }
+                    className={cn(
+                      'px-2 py-0.5 border cursor-pointer',
+                      collapsed
+                        ? 'border-[#fbbf24]/50 bg-[#fbbf24]/15 text-[#fde68a]'
+                        : 'border-vg-border bg-vg-void text-vg-text-muted hover:text-vg-text',
+                    )}
+                    title={collapsed ? `Expand ${CATEGORY_LABELS[cat]} group` : `Collapse ${CATEGORY_LABELS[cat]} group`}
+                  >
+                    {collapsed ? '+ ' : '− '}
+                    {CATEGORY_LABELS[cat]}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
       {liveError && (
-        <div className="p-2.5 border border-vg-critical-border bg-vg-critical-bg text-[11px] font-mono text-vg-critical rounded-[2px]">
+        <div className="px-3 py-2 border border-vg-red/50 bg-vg-red/10 text-[12px] font-mono text-vg-red">
           {liveError}
         </div>
       )}
-
-      {/* Collapsible Infrastructure, NetworkX Analytics, Layer & Time Filters */}
-      {showDetails && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-            <Panel
-              className="xl:col-span-2"
-              title="Affected Infrastructure"
-            >
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px] font-mono">
-                {[
-                  ['Servers', activeGraph.affected_infrastructure.servers],
-                  ['Databases', activeGraph.affected_infrastructure.databases],
-                  ['Endpoints', activeGraph.affected_infrastructure.endpoints],
-                  ['Protected Res.', activeGraph.affected_infrastructure.protected_resources],
-                ].map(([label, list]) => (
-                  <div key={String(label)} className="p-2.5 border border-vg-border bg-vg-void rounded-[2px]">
-                    <div className="text-[10px] uppercase text-vg-text-dim">
-                      {label} ({(list as string[]).length})
-                    </div>
-                    <div className="text-vg-text mt-1 space-y-0.5 max-h-16 overflow-y-auto">
-                      {(list as string[]).length === 0 ? (
-                        <span className="text-vg-text-dim">none</span>
-                      ) : (
-                        (list as string[]).map((item) => (
-                          <div key={item} className="truncate" title={item}>
-                            {item}
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </Panel>
-
-            <Panel
-              title="Graph Analytics"
-            >
-              <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
-                <div className="p-2 border border-vg-border bg-vg-void">
-                  <div className="text-[10px] text-vg-text-dim">RAW EVENTS</div>
-                  <div className="text-vg-emerald font-semibold tabular-nums">
-                    {activeGraph.metrics.raw_events_processed}
-                  </div>
-                </div>
-                <div className="p-2 border border-vg-border bg-vg-void">
-                  <div className="text-[10px] text-vg-text-dim">COMPONENTS</div>
-                  <div className="text-vg-text font-semibold tabular-nums">
-                    {activeGraph.metrics.connected_components}
-                  </div>
-                </div>
-                <div className="p-2 border border-vg-border bg-vg-void">
-                  <div className="text-[10px] text-vg-text-dim">DENSITY</div>
-                  <div className="text-vg-text font-semibold tabular-nums">
-                    {activeGraph.metrics.density}
-                  </div>
-                </div>
-                <div className="p-2 border border-vg-border bg-vg-void">
-                  <div className="text-[10px] text-vg-text-dim">EXPORT SHA</div>
-                  <div className="text-vg-text-muted truncate">
-                    {truncateHash(activeGraph.export_sha256 || 'n/a', 8, 4)}
-                  </div>
-                </div>
-              </div>
-              {activeGraph.truncated && (
-                <div className="mt-2 text-[10px] font-mono text-vg-amber">
-                  Pruned to highest-risk nodes for readability.
-                </div>
-              )}
-            </Panel>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 p-3 border border-vg-border bg-vg-surface rounded-[2px]">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {NODE_LAYER_OPTIONS.map((opt) => (
-                <button
-                  key={opt.key}
-                  type="button"
-                  onClick={() => toggleNodeType(opt.key)}
-                  className={cn(
-                    'px-2 py-1 text-[10px] font-mono uppercase border rounded-[2px] cursor-pointer',
-                    enabledTypes.has(opt.key)
-                      ? 'border-vg-emerald-border bg-vg-emerald-bg text-vg-emerald-bright'
-                      : 'border-vg-border bg-vg-void text-vg-text-dim',
-                  )}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                type="search"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Highlight node…"
-                className="h-7 w-40 font-mono text-[11px]"
-              />
-              <Select
-                value={severityQuery}
-                onChange={(e) => setSeverityQuery(e.target.value)}
-                className="h-7 font-mono text-[11px]"
-              >
-                <option value="all">All Severities</option>
-                <option value="critical">Critical</option>
-                <option value="high">High</option>
-                <option value="medium">Medium</option>
-                <option value="low">Low</option>
-              </Select>
-              <Input
-                type="datetime-local"
-                value={dateFrom}
-                onChange={(e) => setDateFrom(e.target.value)}
-                className="h-7 font-mono text-[11px]"
-                aria-label="From timestamp"
-              />
-              <Input
-                type="datetime-local"
-                value={dateTo}
-                onChange={(e) => setDateTo(e.target.value)}
-                className="h-7 font-mono text-[11px]"
-                aria-label="To timestamp"
-              />
-              <Button
-                variant="primary"
-                size="xs"
-                disabled={liveBusy || !apiToken}
-                onClick={() => {
-                  if (apiToken) {
-                    void loadLiveGraph(apiToken, {
-                      incidentId: isolatedIncidentId,
-                      sev: severityQuery,
-                      from: dateFrom,
-                      to: dateTo,
-                    });
-                  }
-                }}
-              >
-                <RefreshCw className={cn('w-3 h-3', liveBusy && 'animate-spin')} />
-                Apply
-              </Button>
-            </div>
-          </div>
+      {notice && (
+        <div className="px-3 py-2 border border-[#2dd4bf]/40 bg-[#071f1d] text-[11.5px] font-mono text-[#5eead4]">
+          {notice}
         </div>
       )}
 
-      {/* Main Graph + Supporting Evidence Panel */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
-        <Panel
-          className="xl:col-span-8 h-[600px]"
-          title="Relationship Canvas"
-          subtitle={`${nodes.length} nodes · ${edges.length} edges`}
-          noPadding
-          actions={
-            <div className="hidden sm:flex items-center gap-3 text-[10px] font-mono text-vg-text-muted">
-              <span className="flex items-center gap-1"><span className="w-2 h-2 bg-vg-critical" /> Critical</span>
-              <span className="flex items-center gap-1"><span className="w-2 h-2 bg-vg-amber" /> High-Risk</span>
-              <span className="flex items-center gap-1"><span className="w-2 h-2 bg-slate-400" /> Normal</span>
-              <span className="flex items-center gap-1"><span className="w-2 h-2 bg-slate-600" /> Unknown</span>
-            </div>
-          }
+      {/* Main Canvas + Structured Inspector */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
+        <div
+          className={cn(
+            'relative border border-vg-border bg-[#030909] h-[440px] sm:h-[500px] xl:h-[520px]',
+            showInspector ? 'xl:col-span-8' : 'xl:col-span-12',
+          )}
         >
           {liveBusy && !liveGraph ? (
-            <div className="p-6">
-              <TableSkeleton rows={6} />
+            <div className="p-4">
+              <TableSkeleton rows={8} />
             </div>
-          ) : nodes.length === 0 ? (
-            <div className="p-6 h-full flex items-center justify-center">
+          ) : filteredNodes.length === 0 ? (
+            <div className="h-full flex items-center justify-center p-6">
               <EmptyState
-                title="No graph entities yet"
-                description="Ingest security logs or adjust filters to visualize entity relationships."
+                title="No Attack Graph Entities"
+                description={
+                  activeGraph.nodes.length > 0
+                    ? 'Active filters excluded all graph entities. Reset filters to view full workspace topology.'
+                    : 'Upload log evidence on Log Ingestion or run Detection & Reconstruction to populate the attack graph.'
+                }
               />
             </div>
           ) : (
-            <div className="w-full h-full">
-              <ReactFlow
-                key={`${direction}-${nodes.length}-${edges.length}-${riskFilter}-${searchTerm}`}
-                nodes={nodes}
-                edges={edges}
-                nodeTypes={NODE_TYPES}
-                onlyRenderVisibleElements
-                fitView
-                fitViewOptions={{ padding: 0.18 }}
-                minZoom={0.2}
-                maxZoom={2}
-                onNodeClick={(_, n) => {
-                  setSelectedNodeId(n.id);
-                  setSelectedEdgeId(null);
-                }}
-                onEdgeClick={(_, e) => {
-                  setSelectedEdgeId(e.id);
-                  setSelectedNodeId(null);
-                }}
-                onPaneClick={() => {
-                  setSelectedNodeId(null);
-                  setSelectedEdgeId(null);
-                }}
-              >
-                <Background variant={BackgroundVariant.Lines} gap={28} size={1} color="#171f28" />
-                <Controls showInteractive={false} />
-                <MiniMap
-                  pannable
-                  zoomable
-                  nodeColor={(n) => RISK_COLORS[(n.data as VaultAttackNode['data'])?.risk] ?? '#94a3b8'}
-                  maskColor="rgba(8, 10, 12, 0.72)"
-                />
-              </ReactFlow>
-            </div>
+            <ReactFlow
+              nodes={rfNodes}
+              edges={rfEdges}
+              nodeTypes={NODE_TYPES}
+              onNodesChange={handleNodesChange}
+              onNodeClick={(_evt, node) => {
+                setSelectedNodeId(node.id);
+                setSelectedEdgeId(null);
+                if (!attackPathMode) {
+                  setInspectorTab('inspector');
+                } else {
+                  if (!pathSourceId) setPathSourceId(node.id);
+                  else if (!pathTargetId && node.id !== pathSourceId) setPathTargetId(node.id);
+                }
+                setShowInspector(true);
+              }}
+              onNodeDoubleClick={(_evt, flowNode) => {
+                const real = filteredNodes.find((n) => n.id === flowNode.id);
+                if (real) {
+                  if (real.metadata?.is_group === 'true' && real.metadata.group_category) {
+                    setCollapsedCategories((prev) => {
+                      const next = new Set(prev);
+                      next.delete(real.metadata.group_category as BackendGraphNodeCategory);
+                      return next;
+                    });
+                  } else {
+                    void expandNeighbors(real);
+                  }
+                }
+              }}
+              onEdgeClick={(_evt, edge) => {
+                setSelectedEdgeId(edge.id);
+                setSelectedNodeId(null);
+                setInspectorTab('inspector');
+                setShowInspector(true);
+              }}
+              onPaneClick={() => {
+                setSelectedNodeId(null);
+                setSelectedEdgeId(null);
+              }}
+              fitView
+              minZoom={0.2}
+              maxZoom={2.2}
+              proOptions={{ hideAttribution: true }}
+            >
+              <Background
+                variant={BackgroundVariant.Dots}
+                gap={24}
+                size={1.2}
+                color="rgba(45, 212, 191, 0.14)"
+              />
+              <Controls className="!bg-[#051110] !border-vg-border !text-vg-text" />
+              <MiniMap
+                className="!bg-[#040c0c] !border-vg-border hidden sm:block"
+                nodeColor={(n) =>
+                  RISK_COLORS[(n.data as VaultAttackNode['data'])?.risk] ?? '#2dd4bf'
+                }
+                maskColor="rgba(3, 9, 9, 0.8)"
+              />
+            </ReactFlow>
           )}
-        </Panel>
+        </div>
 
-        <Panel
-          className="xl:col-span-4 h-[600px]"
-          title="Evidence Inspector"
-          subtitle={
-            selectedNode
-              ? `${selectedNode.node_type.replace('_', ' ')} · ${selectedNode.label}`
-              : selectedEdge
-                ? `Edge: ${selectedEdge.label}`
-                : 'Select any node or edge'
-          }
-          actions={
-            (selectedNode || selectedEdge) && (
-              <button
-                type="button"
-                onClick={() => {
+        {showInspector && (
+          <div className="xl:col-span-4 min-w-0">
+            <GraphInspectorPanel
+              activeTab={inspectorTab}
+              onTabChange={setInspectorTab}
+              allNodes={filteredNodes}
+              allEdges={filteredEdges}
+              selectedNode={selectedNode}
+              selectedEdge={selectedEdge}
+              pathSourceId={pathSourceId}
+              pathTargetId={pathTargetId}
+              attackPath={attackPath}
+              insights={insights}
+              expandingNodeId={expandingNodeId}
+              onPathSourceChange={(id) => {
+                setPathSourceId(id);
+                if (id) setAttackPathMode(true);
+              }}
+              onPathTargetChange={(id) => {
+                setPathTargetId(id);
+                if (id) setAttackPathMode(true);
+              }}
+              onClearPath={() => {
+                setPathSourceId('');
+                setPathTargetId('');
+              }}
+              onSelectNode={(id) => {
+                if (id) focusCanvasOnNode(id);
+                else setSelectedNodeId(null);
+              }}
+              onSelectEdge={(id) => {
+                setSelectedEdgeId(id);
+                if (id) {
                   setSelectedNodeId(null);
-                  setSelectedEdgeId(null);
-                }}
-                className="text-vg-text-muted hover:text-vg-text cursor-pointer"
-                aria-label="Clear selection"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )
-          }
-        >
-          <div className="overflow-y-auto h-full space-y-4 pr-1">
-            {selectedNode ? (
-              <>
-                <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
-                  <div className="p-2 border border-vg-border bg-vg-void">
-                    <div className="text-[10px] text-vg-text-dim">RISK CLASS</div>
-                    <div className="uppercase text-vg-text mt-0.5">{selectedNode.risk}</div>
-                  </div>
-                  <div className="p-2 border border-vg-border bg-vg-void">
-                    <div className="text-[10px] text-vg-text-dim">CENTRALITY</div>
-                    <div className="text-vg-emerald mt-0.5 tabular-nums">
-                      {selectedNode.centrality_score.toFixed(3)}
-                    </div>
-                  </div>
-                  <div className="p-2 border border-vg-border bg-vg-void">
-                    <div className="text-[10px] text-vg-text-dim">FIRST SEEN</div>
-                    <div className="text-vg-text mt-0.5">
-                      {formatUtcTimestamp(selectedNode.first_seen, false)}
-                    </div>
-                  </div>
-                  <div className="p-2 border border-vg-border bg-vg-void">
-                    <div className="text-[10px] text-vg-text-dim">EVENTS</div>
-                    <div className="text-vg-text mt-0.5 tabular-nums">
-                      {selectedNode.event_count}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="text-[10px] font-mono uppercase tracking-[0.1em] text-vg-text-muted">
-                    Supporting Source Events ({selectedNode.supporting_events.length})
-                  </div>
-                  {selectedNode.supporting_events.map((ev) => (
-                    <div
-                      key={ev.event_id}
-                      className="p-2.5 bg-[#020606] border border-[#2dd4bf]/20 rounded-xl text-[10px] font-mono space-y-1"
-                    >
-                      <div className="flex justify-between text-vg-emerald">
-                        <span>{ev.evidence_reference}</span>
-                        <span className="uppercase">{ev.severity}</span>
-                      </div>
-                      <div className="text-vg-text-muted">
-                        {ev.event_type} · {ev.action} · {ev.status}
-                        {ev.detection_rule ? ` · ${ev.detection_rule}` : ''}
-                      </div>
-                      <pre className="text-vg-emerald-bright whitespace-pre-wrap break-all">
-                        {ev.raw_log}
-                      </pre>
-                    </div>
-                  ))}
-                </div>
-              </>
-            ) : selectedEdge ? (
-              <div className="space-y-3 text-[11px] font-mono">
-                <div className="text-[13px] font-semibold text-vg-text">{selectedEdge.label}</div>
-                <div className="p-2.5 border border-vg-border bg-vg-void space-y-1.5">
-                  <div className="flex justify-between">
-                    <span className="text-vg-text-dim">Edge Type</span>
-                    <span className="text-vg-emerald uppercase">{selectedEdge.edge_type}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-vg-text-dim">Events Collapsed</span>
-                    <span className="text-vg-text tabular-nums">{selectedEdge.weight}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-vg-text-dim">Uncertainty</span>
-                    <span className={selectedEdge.is_uncertain ? 'text-vg-amber' : 'text-vg-emerald'}>
-                      {selectedEdge.is_uncertain ? 'UNCERTAIN LINK' : 'EVIDENCED'}
-                    </span>
-                  </div>
-                </div>
-                <div className="text-[10px] text-vg-text-muted break-all">
-                  Event IDs: {selectedEdge.evidence_event_ids.join(', ')}
-                </div>
-              </div>
-            ) : (
-              <div className="p-4 border border-dashed border-vg-border-strong bg-vg-void/60 text-[12px] text-vg-text-muted">
-                Click any user, IP, server, endpoint, database, protected resource, or edge arrow
-                to view backing log records and centrality metrics.
-              </div>
-            )}
+                  setInspectorTab('inspector');
+                }
+              }}
+              onExpandNeighbors={(node) => void expandNeighbors(node)}
+              onUncollapseGroup={(cat) =>
+                setCollapsedCategories((prev) => {
+                  const next = new Set(prev);
+                  next.delete(cat);
+                  return next;
+                })
+              }
+            />
           </div>
-        </Panel>
+        )}
       </div>
+
+      {showTimeline && (
+        <GraphTimelineBar
+          events={filteredTimeline}
+          activeMode={timelineActiveMode}
+          playing={timelinePlaying}
+          cursor={timelineCursor}
+          speed={timelineSpeed}
+          eventTypeFilter={timelineEventType}
+          severityFilter={timelineSeverity}
+          availableTypes={availableTimelineTypes}
+          onTogglePlay={() => {
+            if (!timelineActiveMode) {
+              setTimelineActiveMode(true);
+              setTimelineCursor(0);
+              setTimelinePlaying(true);
+            } else {
+              if (!timelinePlaying && timelineCursor >= filteredTimeline.length - 1) {
+                setTimelineCursor(0);
+              }
+              setTimelinePlaying((p) => !p);
+            }
+          }}
+          onCursorChange={(idx) => {
+            setTimelineActiveMode(true);
+            setTimelinePlaying(false);
+            setTimelineCursor(idx);
+          }}
+          onSpeedChange={setTimelineSpeed}
+          onEventTypeChange={(val) => {
+            setTimelineEventType(val);
+            setTimelineCursor(0);
+          }}
+          onSeverityChange={(val) => {
+            setTimelineSeverity(val);
+            setTimelineCursor(0);
+          }}
+          onResetTimeline={() => {
+            setTimelinePlaying(false);
+            setTimelineActiveMode(false);
+            setTimelineCursor(0);
+          }}
+          onSelectNode={focusCanvasOnNode}
+        />
+      )}
     </div>
+  );
+}
+
+export function GraphPage() {
+  return (
+    <ReactFlowProvider>
+      <GraphWorkspaceInner />
+    </ReactFlowProvider>
   );
 }

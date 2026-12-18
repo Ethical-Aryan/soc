@@ -77,3 +77,32 @@ def test_graph_never_invents_edges_for_isolated_unknown_node():
     assert len(graph["nodes"]) == 1
     assert graph["nodes"][0]["risk"] == "unknown"
     assert graph["edges"] == []
+    assert len(graph["timeline_events"]) == 1
+
+
+def test_graph_builds_semantic_categories_and_forensic_metadata():
+    inputs = [
+        _ev_in(
+            1,
+            source_ip="203.0.113.55",
+            destination_ip="10.14.8.10",
+            destination_port=5432,
+            username="root",
+            hostname="prod-db-02",
+            event_type="web_server",
+            action="http_get",
+            http_path="/api/v1/export/payroll",
+            status="success",
+            severity="critical",
+        )
+    ]
+    graph = build_attack_graph(inputs)
+    cats = {n["category"] for n in graph["nodes"]}
+    assert "external_ip" in cats
+    assert "privileged_account" in cats
+    assert "network_service" in cats
+    assert "sensitive_resource" in cats
+    first_ev = graph["nodes"][0]["supporting_events"][0]
+    assert first_ev["source_file"] == "test.json"
+    assert first_ev["line_number"] == 1
+    assert first_ev["source_ip"] == "203.0.113.55"
