@@ -6,7 +6,7 @@ import math
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import desc, func, or_, select
+from sqlalchemy import String, cast, desc, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import NotFoundError
@@ -56,40 +56,30 @@ def get_dashboard_stats(db: Session, *, workspace_id: str = "default") -> Dashbo
     total_logs = int(
         db.scalar(select(func.count(LogFile.id)).where(LogFile.workspace_id == workspace_id)) or 0
     )
-    active_incidents = int(
-        db.scalar(
-            select(func.count(Incident.id)).where(
-                Incident.workspace_id == workspace_id,
-                Incident.status != IncidentStatus.RESOLVED.value,
-            )
+    active_incident_rows = db.scalars(
+        select(Incident).where(
+            Incident.workspace_id == workspace_id,
+            Incident.status != IncidentStatus.RESOLVED.value,
         )
-        or 0
+    ).all()
+    active_incidents = len(active_incident_rows)
+    critical_incidents = sum(
+        1 for inc in active_incident_rows if inc.severity == Severity.CRITICAL.value
     )
-    critical_incidents = int(
-        db.scalar(
-            select(func.count(Incident.id)).where(
-                Incident.workspace_id == workspace_id,
-                Incident.severity == Severity.CRITICAL.value,
-                Incident.status != IncidentStatus.RESOLVED.value,
-            )
+    active_detection_rows = db.scalars(
+        select(Detection).where(
+            Detection.workspace_id == workspace_id,
+            Detection.status.notin_(
+                [
+                    DetectionStatus.BENIGN.value,
+                    DetectionStatus.FALSE_POSITIVE.value,
+                    DetectionStatus.SUPPRESSED.value,
+                ]
+            ),
         )
-        or 0
-    )
-    critical_detections = int(
-        db.scalar(
-            select(func.count(Detection.id)).where(
-                Detection.workspace_id == workspace_id,
-                Detection.severity == Severity.CRITICAL.value,
-                Detection.status.notin_(
-                    [
-                        DetectionStatus.BENIGN.value,
-                        DetectionStatus.FALSE_POSITIVE.value,
-                        DetectionStatus.SUPPRESSED.value,
-                    ]
-                ),
-            )
-        )
-        or 0
+    ).all()
+    critical_detections = sum(
+        1 for det in active_detection_rows if det.severity == Severity.CRITICAL.value
     )
     critical_alerts = critical_incidents + critical_detections
 
@@ -144,12 +134,59 @@ def get_dashboard_stats(db: Session, *, workspace_id: str = "default") -> Dashbo
         .limit(10)
     ).all()
 
+    # Compute workspace Incident Health Score (0..100) from persisted incidents,
+    # active detections, and event severity proportions.
+    health_score: int | None = None
+    health_label = "No Data"
+    if total_events > 0 or active_incidents > 0 or active_detection_rows:
+        open_weights = {"critical": 14.0, "high": 9.0, "medium": 5.0, "low": 2.0}
+        contained_weights = {"critical": 6.0, "high": 4.0, "medium": 2.0, "low": 1.0}
+        incident_penalty = sum(
+            (
+                contained_weights.get(inc.severity, 1.0)
+                if inc.status == IncidentStatus.CONTAINED.value
+                else open_weights.get(inc.severity, 2.0)
+            )
+            for inc in active_incident_rows
+        )
+        incident_penalty = min(60.0, incident_penalty)
+
+        if active_detection_rows:
+            mean_det_risk = sum(float(d.risk_score or 0.0) for d in active_detection_rows) / len(
+                active_detection_rows
+            )
+            detection_penalty = min(28.0, (mean_det_risk / 100.0) * 28.0)
+        else:
+            detection_penalty = 0.0
+
+        if total_events > 0:
+            weighted_sev = (
+                sev_counts.get("critical", 0) * 2.0
+                + sev_counts.get("high", 0) * 1.0
+                + sev_counts.get("medium", 0) * 0.4
+            )
+            event_penalty = min(12.0, (weighted_sev / total_events) * 15.0)
+        else:
+            event_penalty = 0.0
+
+        health_score = max(0, min(100, round(100.0 - incident_penalty - detection_penalty - event_penalty)))
+        if health_score >= 80:
+            health_label = "Healthy"
+        elif health_score >= 55:
+            health_label = "Guarded"
+        elif health_score >= 30:
+            health_label = "Elevated"
+        else:
+            health_label = "Critical"
+
     return DashboardStatsResponse(
         total_events_analyzed=total_events,
         total_log_files=total_logs,
         active_incidents=active_incidents,
         critical_alerts=critical_alerts,
         high_risk_entities=len(entity_set),
+        incident_health_score=health_score,
+        incident_health_label=health_label,
         severity_distribution=severity_distribution,
         source_type_distribution=source_type_distribution,
         top_source_ips=top_source_ips,
@@ -269,11 +306,14 @@ def list_security_events(
         pattern = f"%{_escape_like(search)}%"
         stmt = stmt.where(
             or_(
+                SecurityEvent.event_id.ilike(pattern, escape="\\"),
                 SecurityEvent.raw_message.ilike(pattern, escape="\\"),
                 SecurityEvent.action.ilike(pattern, escape="\\"),
                 SecurityEvent.category.ilike(pattern, escape="\\"),
                 SecurityEvent.host.ilike(pattern, escape="\\"),
                 SecurityEvent.username.ilike(pattern, escape="\\"),
+                cast(SecurityEvent.src_ip, String).ilike(pattern, escape="\\"),
+                cast(SecurityEvent.dst_ip, String).ilike(pattern, escape="\\"),
             )
         )
     total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)

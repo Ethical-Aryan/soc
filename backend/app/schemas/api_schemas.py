@@ -323,6 +323,8 @@ class DashboardStatsResponse(BaseModel):
     active_incidents: int
     critical_alerts: int
     high_risk_entities: int
+    incident_health_score: int | None = None
+    incident_health_label: str = "No Data"
     severity_distribution: list[SeverityBucket]
     source_type_distribution: dict[str, int]
     top_source_ips: list[SourceIpBucket]

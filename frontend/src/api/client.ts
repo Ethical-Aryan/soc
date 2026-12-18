@@ -229,6 +229,8 @@ export interface BackendDashboardStats {
   active_incidents: number;
   critical_alerts: number;
   high_risk_entities: number;
+  incident_health_score?: number | null;
+  incident_health_label?: string;
   severity_distribution: Array<{ severity: 'critical' | 'high' | 'medium' | 'low'; count: number }>;
   source_type_distribution: Record<string, number>;
   top_source_ips: Array<{ src_ip: string; count: number }>;
@@ -246,6 +248,7 @@ export function listBackendEvents(
     page_size?: number;
     severity?: string;
     source_type?: string;
+    outcome?: string;
     src_ip?: string;
     search?: string;
   } = {},
@@ -255,6 +258,7 @@ export function listBackendEvents(
   qs.set('page_size', String(params.page_size ?? 25));
   if (params.severity && params.severity !== 'all') qs.set('severity', params.severity);
   if (params.source_type && params.source_type !== 'all') qs.set('source_type', params.source_type);
+  if (params.outcome && params.outcome !== 'all') qs.set('outcome', params.outcome);
   if (params.src_ip) qs.set('src_ip', params.src_ip);
   if (params.search?.trim()) qs.set('search', params.search.trim());
   return requestJson<Paginated<BackendSecurityEvent>>(`/events?${qs.toString()}`, { token });

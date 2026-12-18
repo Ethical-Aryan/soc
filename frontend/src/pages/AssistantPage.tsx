@@ -2,17 +2,16 @@ import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
+  ChevronDown,
   Send,
   ShieldAlert,
 } from 'lucide-react';
 import {
   ApiRequestError,
   askBackendAssistant,
-  fetchAssistantStatus,
   listBackendIncidents,
   type BackendAssistantCitation,
   type BackendAssistantResponse,
-  type BackendAssistantStatus,
   type BackendIncidentBrief,
 } from '@/api/client';
 import { DetailDrawer, EmptyState } from '@/components/feedback/Feedback';
@@ -28,27 +27,32 @@ import { useVaultStore } from '@/services/useVaultStore';
 import { cn } from '@/utils/cn';
 import { formatUtcTimestamp } from '@/utils/format';
 
-const QUICK_QUESTIONS = [
-  'What happened during this incident?',
-  'Which account appears suspicious?',
-  'What evidence supports the brute-force alert?',
-  'Which systems were accessed?',
-  'What should an analyst investigate next?',
-  'Is there evidence of possible data exfiltration?',
-];
-
-const CONF_STYLE: Record<BackendAssistantResponse['confidence_assessment'], string> = {
-  high: 'bg-vg-emerald-bg text-vg-emerald-bright border-vg-emerald-border',
-  moderate: 'bg-vg-amber-bg text-vg-amber border-vg-amber-border',
-  low: 'bg-vg-elevated text-vg-text-secondary border-vg-border-strong',
-  insufficient_evidence: 'bg-vg-critical-bg text-vg-critical border-vg-critical-border',
+const CONF_LABEL: Record<
+  BackendAssistantResponse['confidence_assessment'],
+  { label: string; style: string }
+> = {
+  high: {
+    label: 'High Confidence',
+    style: 'bg-vg-emerald-bg text-vg-emerald-bright border-vg-emerald-border',
+  },
+  moderate: {
+    label: 'Moderate Confidence',
+    style: 'bg-vg-amber-bg text-vg-amber border-vg-amber-border',
+  },
+  low: {
+    label: 'Low Confidence',
+    style: 'bg-vg-elevated text-vg-text-secondary border-vg-border-strong',
+  },
+  insufficient_evidence: {
+    label: 'Needs More Logs',
+    style: 'bg-vg-critical-bg text-vg-critical border-vg-critical-border',
+  },
 };
 
 export function AssistantPage() {
   const apiToken = useVaultStore((s) => s.apiToken);
   const refreshTick = useVaultStore((s) => s.refreshTick);
 
-  const [providerStatus, setProviderStatus] = useState<BackendAssistantStatus | null>(null);
   const [incidents, setIncidents] = useState<BackendIncidentBrief[]>([]);
   const [selectedIncidentId, setSelectedIncidentId] = useState<string>('');
   const [question, setQuestion] = useState('');
@@ -60,7 +64,6 @@ export function AssistantPage() {
 
   useEffect(() => {
     if (!apiToken) {
-      setProviderStatus(null);
       setIncidents([]);
       setSelectedIncidentId('');
       setMessages([]);
@@ -69,10 +72,9 @@ export function AssistantPage() {
     let cancelled = false;
     setLoadingMeta(true);
     setAskError(null);
-    Promise.all([fetchAssistantStatus(apiToken), listBackendIncidents(apiToken)])
-      .then(([status, incList]) => {
+    listBackendIncidents(apiToken)
+      .then((incList) => {
         if (cancelled) return;
-        setProviderStatus(status);
         setIncidents(incList.items);
         setSelectedIncidentId((prev) =>
           prev && incList.items.some((i) => i.id === prev) ? prev : incList.items[0]?.id ?? '',
@@ -83,7 +85,7 @@ export function AssistantPage() {
         setAskError(
           err instanceof ApiRequestError
             ? `[HTTP ${err.status || 'ERR'}] ${err.message}`
-            : 'Unable to load assistant metadata.',
+            : 'Unable to load incidents.',
         );
       })
       .finally(() => {
@@ -94,8 +96,8 @@ export function AssistantPage() {
     };
   }, [apiToken, refreshTick]);
 
-  const handleAsk = async (queryText?: string) => {
-    const q = (queryText ?? question).trim();
+  const handleAsk = async () => {
+    const q = question.trim();
     if (!q || !apiToken || asking) return;
     setAsking(true);
     setAskError(null);
@@ -122,122 +124,94 @@ export function AssistantPage() {
     <div className="space-y-5">
       <PageHeader title="AI Investigation Assistant" />
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-        <div className="xl:col-span-4 space-y-4">
-          <Panel
-            title="Scope"
-            actions={
-              providerStatus && (
-                <span
-                  className={cn(
-                    'text-[10px] font-mono uppercase',
-                    providerStatus.ai_provider_available ? 'text-vg-emerald' : 'text-vg-amber',
-                  )}
-                >
-                  {providerStatus.ai_provider_available ? providerStatus.ai_provider : 'Offline RAG'}
-                </span>
-              )
-            }
+      <Panel
+        title="Investigation Chat"
+        noPadding
+        actions={
+          <Select
+            value={selectedIncidentId}
+            onChange={(e) => setSelectedIncidentId(e.target.value)}
+            disabled={!apiToken || loadingMeta}
+            className="h-8 font-mono text-[11px]"
+            aria-label="Investigation scope"
           >
-            <Select
-              value={selectedIncidentId}
-              onChange={(e) => setSelectedIncidentId(e.target.value)}
-              disabled={!apiToken || loadingMeta}
-              className="w-full font-mono text-[11px]"
-              aria-label="Investigation scope"
-            >
-              <option value="">
-                {loadingMeta ? 'Loading incidents…' : 'All Persisted Events'}
+            <option value="">
+              {loadingMeta ? 'Loading incidents…' : 'All Persisted Events'}
+            </option>
+            {incidents.map((inc) => (
+              <option key={inc.id} value={inc.id}>
+                {inc.incident_code} — {inc.title.slice(0, 32)}
               </option>
-              {incidents.map((inc) => (
-                <option key={inc.id} value={inc.id}>
-                  {inc.incident_code} — {inc.title.slice(0, 28)}
-                </option>
-              ))}
-            </Select>
-          </Panel>
+            ))}
+          </Select>
+        }
+      >
+        <div className="flex h-[620px] flex-col">
+          <div className="flex-1 space-y-6 overflow-y-auto p-5">
+            {messages.length === 0 ? (
+              <div className="flex h-full items-center justify-center">
+                <EmptyState
+                  icon={<Bot className="h-8 w-8" strokeWidth={1.5} />}
+                  title="Ask about your logs or incidents"
+                  description="Type a question below to get a clear summary backed by your log records."
+                />
+              </div>
+            ) : (
+              messages.map((msg, idx) => {
+                const conf = CONF_LABEL[msg.confidence_assessment];
+                const hasTechDetails =
+                  msg.rule_explanations.length > 0 ||
+                  msg.missing_information.length > 0 ||
+                  msg.uncertainty_notes.length > 0;
 
-          <Panel title="Suggested Prompts">
-            <div className="space-y-1.5">
-              {QUICK_QUESTIONS.map((q) => (
-                <button
-                  key={q}
-                  type="button"
-                  disabled={!apiToken || asking}
-                  onClick={() => void handleAsk(q)}
-                  className="w-full text-left px-2.5 py-2 text-[11px] border border-vg-border bg-vg-void hover:bg-vg-elevated hover:border-vg-emerald-border text-vg-text-secondary hover:text-vg-text rounded-[2px] transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                >
-                  {q}
-                </button>
-              ))}
-            </div>
-          </Panel>
-        </div>
-
-        {/* Main Evidence-Linked Conversation Panel */}
-        <Panel
-          className="xl:col-span-8 min-h-[600px]"
-          title="Dialogue"
-          noPadding
-        >
-          <div className="flex flex-col h-[600px]">
-            <div className="flex-1 overflow-y-auto p-4 space-y-5">
-              {messages.length === 0 ? (
-                <div className="h-full flex items-center justify-center">
-                  <EmptyState
-                    icon={<Bot className="w-8 h-8" strokeWidth={1.5} />}
-                    title="Ask about an incident or alert"
-                    description="Select a suggested prompt or ask a specific question. Citations link straight to raw log excerpts."
-                  />
-                </div>
-              ) : (
-                messages.map((msg, idx) => (
-                  <div key={idx} className="space-y-2.5">
-                    {/* Operator question */}
+                return (
+                  <div key={idx} className="space-y-3">
+                    {/* User question */}
                     <div className="flex justify-end">
-                      <div className="max-w-xl px-3.5 py-2 border border-vg-emerald-border bg-vg-emerald-bg text-[12px] text-vg-text rounded-[2px]">
+                      <div className="max-w-xl rounded-2xl border border-[#2dd4bf]/30 bg-[#0b2a28]/80 px-4 py-2.5 text-[13px] text-vg-text">
                         {msg.question}
                       </div>
                     </div>
 
-                    {/* Structured assistant response */}
-                    <article className="border border-vg-border-strong bg-vg-void rounded-[2px] p-4 space-y-3.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-vg-border">
-                        <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono uppercase">
-                          <span className={cn('px-1.5 py-0.5 border rounded-[2px]', CONF_STYLE[msg.confidence_assessment])}>
-                            Confidence: {msg.confidence_assessment.replace('_', ' ')}
-                          </span>
-                          <span className="px-1.5 py-0.5 border border-vg-border bg-vg-surface text-vg-text-secondary rounded-[2px]">
-                            {msg.metadata.provider_used}
-                          </span>
-                          {msg.metadata.incident_code && (
-                            <span className="text-vg-emerald">{msg.metadata.incident_code}</span>
+                    {/* Clear readable answer card */}
+                    <article className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#040c0c]/90 p-5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={cn(
+                            'rounded-full border px-2.5 py-0.5 text-[11px] font-medium',
+                            conf.style,
                           )}
-                        </div>
-                        <span className="text-[10px] font-mono text-vg-text-dim">
-                          {msg.metadata.retrieved_event_count} evt · {msg.citations.length} verified citations
+                        >
+                          {conf.label}
                         </span>
+                        {msg.metadata.incident_code && (
+                          <span className="font-mono text-[11px] text-vg-emerald-bright">
+                            {msg.metadata.incident_code}
+                          </span>
+                        )}
                       </div>
 
                       {msg.security_warnings.length > 0 && (
-                        <div className="p-2.5 border border-vg-critical-border bg-vg-critical-bg text-[11px] font-mono text-vg-critical rounded-[2px] space-y-1">
+                        <div className="space-y-1 rounded-xl border border-vg-critical-border bg-vg-critical-bg p-3 text-[12px] text-vg-critical">
                           {msg.security_warnings.map((w, i) => (
                             <div key={i} className="flex items-start gap-2">
-                              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
                               <span>{w}</span>
                             </div>
                           ))}
                         </div>
                       )}
 
-                      <p className="text-[12px] leading-relaxed text-vg-text">{msg.answer_summary}</p>
+                      <p className="text-[14px] leading-relaxed text-vg-text">
+                        {msg.answer_summary}
+                      </p>
 
                       {msg.key_findings.length > 0 && (
-                        <div>
-                          <div className="text-[10px] font-mono uppercase text-vg-text-muted mb-1">
-                            Key Findings
-                          </div>
-                          <ul className="list-disc list-inside space-y-1 text-[12px] text-vg-text-secondary">
+                        <div className="space-y-1.5">
+                          <h3 className="text-[12px] font-semibold text-vg-text">
+                            What Happened
+                          </h3>
+                          <ul className="list-disc space-y-1.5 pl-5 text-[13px] leading-relaxed text-vg-text-secondary">
                             {msg.key_findings.map((f, i) => (
                               <li key={i}>{f}</li>
                             ))}
@@ -245,32 +219,23 @@ export function AssistantPage() {
                         </div>
                       )}
 
-                      {msg.rule_explanations.length > 0 && (
-                        <div>
-                          <div className="text-[10px] font-mono uppercase text-vg-text-muted mb-1.5">
-                            Detection Rule Explanations
-                          </div>
-                          <div className="space-y-1.5">
-                            {msg.rule_explanations.map((r) => (
-                              <div
-                                key={r.rule_code}
-                                className="p-2.5 border border-vg-border bg-vg-surface text-[11px] rounded-[2px]"
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="font-mono text-vg-emerald">{r.rule_code} · {r.rule_name}</span>
-                                  <SeverityBadge severity={r.severity as 'low' | 'medium' | 'high' | 'critical'} />
-                                </div>
-                                <p className="text-vg-text-secondary mt-1">{r.plain_explanation}</p>
-                              </div>
+                      {msg.suggested_next_steps.length > 0 && (
+                        <div className="space-y-1.5">
+                          <h3 className="text-[12px] font-semibold text-vg-text">
+                            Recommended Next Steps
+                          </h3>
+                          <ol className="list-decimal space-y-1.5 pl-5 text-[13px] leading-relaxed text-vg-text-secondary">
+                            {msg.suggested_next_steps.map((s, i) => (
+                              <li key={i}>{s}</li>
                             ))}
-                          </div>
+                          </ol>
                         </div>
                       )}
 
                       {msg.citations.length > 0 && (
-                        <div>
-                          <div className="text-[10px] font-mono uppercase text-vg-text-muted mb-1.5">
-                            Verified Evidence Citations (click to inspect raw log)
+                        <div className="space-y-1.5 border-t border-white/[0.06] pt-3">
+                          <div className="text-[11px] text-vg-text-muted">
+                            Supporting Logs ({msg.citations.length})
                           </div>
                           <div className="flex flex-wrap gap-1.5">
                             {msg.citations.map((cit) => (
@@ -278,7 +243,7 @@ export function AssistantPage() {
                                 key={cit.event_id}
                                 type="button"
                                 onClick={() => setActiveCitation(cit)}
-                                className="px-2 py-1 text-[10px] font-mono border border-vg-emerald-border bg-vg-emerald-bg/60 text-vg-emerald-bright hover:bg-vg-emerald-bg rounded-[2px] cursor-pointer"
+                                className="cursor-pointer rounded-lg border border-[#2dd4bf]/25 bg-[#082120]/70 px-2.5 py-1 font-mono text-[10px] text-vg-emerald-bright transition-colors hover:bg-[#0d3330]"
                               >
                                 {cit.event_id} · {formatUtcTimestamp(cit.timestamp, false)}
                               </button>
@@ -287,101 +252,114 @@ export function AssistantPage() {
                         </div>
                       )}
 
-                      {msg.suggested_next_steps.length > 0 && (
-                        <div>
-                          <div className="text-[10px] font-mono uppercase text-vg-text-muted mb-1">
-                            Suggested Investigation Steps
-                          </div>
-                          <ol className="list-decimal list-inside space-y-1 text-[11px] text-vg-text-secondary">
-                            {msg.suggested_next_steps.map((s, i) => (
-                              <li key={i}>{s}</li>
+                      {hasTechDetails && (
+                        <details className="group border-t border-white/[0.06] pt-2.5 text-[12px]">
+                          <summary className="flex cursor-pointer list-none items-center gap-1.5 text-vg-text-muted hover:text-vg-text">
+                            <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" />
+                            <span>Detection rules &amp; notes</span>
+                          </summary>
+                          <div className="mt-3 space-y-3">
+                            {msg.rule_explanations.map((r) => (
+                              <div
+                                key={r.rule_code}
+                                className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3 text-[12px]"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-mono text-vg-emerald-bright">
+                                    {r.rule_code} · {r.rule_name}
+                                  </span>
+                                  <SeverityBadge
+                                    severity={r.severity as 'low' | 'medium' | 'high' | 'critical'}
+                                  />
+                                </div>
+                                <p className="mt-1 text-vg-text-secondary">{r.plain_explanation}</p>
+                              </div>
                             ))}
-                          </ol>
-                        </div>
-                      )}
 
-                      {(msg.missing_information.length > 0 || msg.uncertainty_notes.length > 0) && (
-                        <div className="p-2.5 border border-vg-amber-border bg-vg-amber-bg/50 rounded-[2px] space-y-1 text-[10px] font-mono text-vg-amber">
-                          {msg.missing_information.map((m, i) => (
-                            <div key={`m-${i}`} className="flex items-start gap-1.5">
-                              <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
-                              <span>Missing: {m}</span>
-                            </div>
-                          ))}
-                          {msg.uncertainty_notes.map((u, i) => (
-                            <div key={`u-${i}`} className="text-vg-text-secondary">
-                              Note: {u}
-                            </div>
-                          ))}
-                        </div>
+                            {(msg.missing_information.length > 0 ||
+                              msg.uncertainty_notes.length > 0) && (
+                              <div className="space-y-1 rounded-xl border border-vg-amber-border bg-vg-amber-bg/40 p-3 text-[11px] text-vg-amber">
+                                {msg.missing_information.map((m, i) => (
+                                  <div key={`m-${i}`} className="flex items-start gap-1.5">
+                                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                    <span>{m}</span>
+                                  </div>
+                                ))}
+                                {msg.uncertainty_notes.map((u, i) => (
+                                  <div key={`u-${i}`} className="text-vg-text-secondary">
+                                    {u}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </details>
                       )}
                     </article>
                   </div>
-                ))
-              )}
-            </div>
-
-            {/* Composer */}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleAsk();
-              }}
-              className="p-3 border-t border-vg-border bg-vg-surface shrink-0 space-y-2"
-            >
-              {askError && (
-                <div className="text-[11px] font-mono text-vg-critical">{askError}</div>
-              )}
-              <div className="flex items-center gap-2">
-                <Input
-                  value={question}
-                  onChange={(e) => setQuestion(e.target.value)}
-                  disabled={!apiToken || asking}
-                  placeholder="Ask about accounts, brute-force evidence, accessed systems, exfiltration…"
-                  className="flex-1 h-9 font-mono text-[12px]"
-                />
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="md"
-                  disabled={!apiToken || asking || question.trim().length < 3}
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  {asking ? 'Analyzing…' : 'Ask'}
-                </Button>
-              </div>
-            </form>
+                );
+              })
+            )}
           </div>
-        </Panel>
-      </div>
+
+          {/* Prompt input */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleAsk();
+            }}
+            className="shrink-0 space-y-2 border-t border-white/[0.06] bg-[#040a0a]/80 p-3.5"
+          >
+            {askError && (
+              <div className="font-mono text-[11px] text-vg-critical">{askError}</div>
+            )}
+            <div className="flex items-center gap-2">
+              <Input
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                disabled={!apiToken || asking}
+                placeholder="Ask a question about this incident or your logs…"
+                className="h-10 flex-1 text-[13px]"
+              />
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                disabled={!apiToken || asking || question.trim().length < 3}
+              >
+                <Send className="h-3.5 w-3.5" />
+                {asking ? 'Thinking…' : 'Ask'}
+              </Button>
+            </div>
+          </form>
+        </div>
+      </Panel>
 
       {/* Verified Citation Raw Log Drawer */}
       <DetailDrawer
         open={activeCitation !== null}
         onClose={() => setActiveCitation(null)}
-        eyebrow="Verified Evidence Citation"
+        eyebrow="Supporting Log Entry"
         title={activeCitation?.event_id ?? ''}
         subtitle={activeCitation?.evidence_reference}
       >
         {activeCitation && (
-          <div className="space-y-3 text-[11px] font-mono">
+          <div className="space-y-3 font-mono text-[11px]">
             <div className="grid grid-cols-2 gap-2">
-              <div className="p-2 border border-vg-border bg-vg-void">
-                <span className="text-[10px] text-vg-text-dim block">TIMESTAMP</span>
+              <div className="rounded-xl border border-white/[0.08] bg-[#040a0a]/80 p-2.5">
+                <span className="block text-[10px] text-vg-text-dim">TIMESTAMP</span>
                 <span className="text-vg-text">{formatUtcTimestamp(activeCitation.timestamp)}</span>
               </div>
-              <div className="p-2 border border-vg-border bg-vg-void">
-                <span className="text-[10px] text-vg-text-dim block">TYPE / SEVERITY</span>
-                <span className="text-vg-text uppercase">
+              <div className="rounded-xl border border-white/[0.08] bg-[#040a0a]/80 p-2.5">
+                <span className="block text-[10px] text-vg-text-dim">TYPE / SEVERITY</span>
+                <span className="uppercase text-vg-text">
                   {activeCitation.event_type} · {activeCitation.severity}
                 </span>
               </div>
             </div>
             <div>
-              <div className="text-[10px] uppercase text-vg-text-muted mb-1">
-                Sanitized Log Excerpt (Untrusted Data)
-              </div>
-              <pre className="p-3 bg-[#020606] border border-[#2dd4bf]/20 text-vg-emerald-bright whitespace-pre-wrap break-all rounded-xl">
+              <div className="mb-1 text-[10px] uppercase text-vg-text-muted">Raw Log Excerpt</div>
+              <pre className="whitespace-pre-wrap break-all rounded-xl border border-[#2dd4bf]/20 bg-[#020606] p-3 text-vg-emerald-bright">
                 {activeCitation.raw_excerpt}
               </pre>
             </div>

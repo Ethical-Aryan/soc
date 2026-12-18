@@ -40,11 +40,11 @@ export function Panel({
       {(title || actions) && (
         <header
           className={cn(
-            'flex shrink-0 items-center justify-between gap-3 border-b border-white/[0.06] bg-white/[0.015] px-5 py-3.5',
+            'flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] bg-white/[0.015] px-5 py-3.5',
             headerClassName,
           )}
         >
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             {title && (
               <h2 className="truncate text-[13px] font-semibold tracking-tight text-vg-text">
                 {title}
@@ -54,7 +54,7 @@ export function Panel({
               <p className="mt-0.5 truncate text-[11px] text-vg-text-muted">{subtitle}</p>
             )}
           </div>
-          {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+          {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
         </header>
       )}
       <div className={cn('min-h-0 min-w-0 flex-1', !noPadding && 'p-5')}>{children}</div>
@@ -238,7 +238,7 @@ export function Select({ className, ...props }: React.SelectHTMLAttributes<HTMLS
   return (
     <select
       className={cn(
-        'h-9 cursor-pointer rounded-xl border border-white/[0.1] bg-[#040c0c]/90 px-3 pr-7 text-[12px] text-vg-text transition-colors focus:border-[#2dd4bf]/65 focus:outline-none',
+        'h-9 cursor-pointer rounded-xl border border-white/[0.1] bg-[#040c0c] px-3 pr-7 text-[12px] text-vg-text transition-colors focus:border-[#2dd4bf]/65 focus:outline-none [&>option]:bg-[#061212] [&>option]:text-[#eef7f6]',
         className,
       )}
       {...props}

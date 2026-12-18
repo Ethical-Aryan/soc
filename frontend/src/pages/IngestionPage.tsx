@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
-  Database,
   FileCode2,
   RefreshCw,
   ShieldAlert,
@@ -10,7 +9,6 @@ import {
 } from 'lucide-react';
 import {
   ApiRequestError,
-  checkApiHealth,
   getBackendLogErrors,
   listBackendLogs,
   uploadLogWithProgress,
@@ -57,17 +55,11 @@ const LOG_STATUS_STYLES: Record<BackendLogFile['status'], string> = {
   uploaded: 'bg-vg-elevated text-vg-text-secondary border-vg-border-strong',
 };
 
-type HealthState = 'checking' | 'connected' | 'degraded' | 'offline';
-
 export function IngestionPage() {
   const inputRef = useRef<HTMLInputElement>(null);
   const apiToken = useVaultStore((s) => s.apiToken);
   const refreshTick = useVaultStore((s) => s.refreshTick);
   const pushToast = useVaultStore((s) => s.pushToast);
-
-  // Live backend health status
-  const [healthState, setHealthState] = useState<HealthState>('checking');
-  const [healthDetail, setHealthDetail] = useState('Checking API…');
 
   // Upload & real XHR progress state
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -93,23 +85,6 @@ export function IngestionPage() {
   const [drawerErrors, setDrawerErrors] = useState<BackendIngestionError[]>([]);
   const [drawerErrorsLoading, setDrawerErrorsLoading] = useState(false);
 
-  const probeHealth = useCallback(async () => {
-    setHealthState('checking');
-    try {
-      const res = await checkApiHealth();
-      if (res.ok && res.data.database === 'connected') {
-        setHealthState('connected');
-        setHealthDetail(`API v${res.data.version} · PostgreSQL connected`);
-      } else {
-        setHealthState('degraded');
-        setHealthDetail(`HTTP ${res.status} · Database: ${res.data.database}`);
-      }
-    } catch (err) {
-      setHealthState('offline');
-      setHealthDetail(err instanceof Error ? err.message : 'Backend unreachable');
-    }
-  }, []);
-
   const fetchLogs = useCallback(async () => {
     if (!apiToken) return;
     setLogsLoading(true);
@@ -129,10 +104,6 @@ export function IngestionPage() {
       setLogsLoading(false);
     }
   }, [apiToken, statusFilter, searchQuery]);
-
-  useEffect(() => {
-    void probeHealth();
-  }, [probeHealth]);
 
   useEffect(() => {
     if (apiToken) {
@@ -225,31 +196,7 @@ export function IngestionPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="Log Ingestion"
-        actions={
-          <span
-            title={healthDetail}
-            className={cn(
-              'inline-flex items-center gap-1.5 px-2 py-1 text-[10px] font-mono uppercase border rounded-[2px]',
-              healthState === 'connected'
-                ? 'bg-vg-emerald-bg text-vg-emerald-bright border-vg-emerald-border'
-                : healthState === 'degraded'
-                  ? 'bg-vg-critical-bg text-vg-critical border-vg-critical-border'
-                  : 'bg-vg-amber-bg text-vg-amber border-vg-amber-border',
-            )}
-          >
-            <Database className="w-3 h-3" />
-            {healthState === 'connected'
-              ? 'API Ready'
-              : healthState === 'degraded'
-                ? 'DB Unavailable'
-                : healthState === 'offline'
-                  ? 'Offline'
-                  : 'Checking…'}
-          </span>
-        }
-      />
+      <PageHeader title="Log Ingestion" />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <MetricCard

@@ -35,6 +35,7 @@ import {
 } from '@/components/feedback/Feedback';
 import {
   Button,
+  Input,
   MetricCard,
   PageHeader,
   Panel,
@@ -44,6 +45,7 @@ import {
 } from '@/components/ui/Primitives';
 import { useVaultStore } from '@/services/useVaultStore';
 import type { SecurityEvent, Severity, SourceType } from '@/types/forensics';
+import { cn } from '@/utils/cn';
 import { formatNumber, formatShortDate, formatUtcTimestamp } from '@/utils/format';
 
 const SEVERITY_COLORS: Record<Severity, string> = {
@@ -79,39 +81,33 @@ function mapBackendEvent(ev: BackendSecurityEvent): SecurityEvent {
   };
 }
 
-/** Deterministic semi-circular posture gauge derived strictly from live backend counts. */
+/** Semi-circular posture gauge rendered directly from backend Incident Health Score. */
 function IncidentHealthGauge({
+  score,
+  statusLabel,
   criticalAlerts,
   activeIncidents,
   highRiskEntities,
-  hasData,
 }: {
+  score: number | null;
+  statusLabel: string;
   criticalAlerts: number;
   activeIncidents: number;
   highRiskEntities: number;
-  hasData: boolean;
 }) {
-  const penalty = Math.min(100, criticalAlerts * 18 + activeIncidents * 12 + highRiskEntities * 5);
-  const score = Math.max(0, 100 - penalty);
-  const label = !hasData
-    ? 'No Data'
-    : score >= 80
-      ? 'Healthy'
-      : score >= 55
-        ? 'Guarded'
-        : score >= 30
-          ? 'Elevated'
-          : 'Critical';
+  const hasData = score !== null;
+  const numericScore = score ?? 0;
+  const label = hasData ? statusLabel : 'No Data';
   const labelColor = !hasData
     ? '#67827f'
-    : score >= 80
+    : numericScore >= 80
       ? '#5eead4'
-      : score >= 55
+      : numericScore >= 55
         ? '#fbbf24'
         : '#f87171';
 
   // Point along upper semicircle from left (180°) to right (0°)
-  const angleRad = Math.PI * (1 - score / 100);
+  const angleRad = Math.PI * (1 - numericScore / 100);
   const cx = 110;
   const cy = 104;
   const r = 82;
@@ -137,7 +133,7 @@ function IncidentHealthGauge({
           strokeWidth="12"
           strokeLinecap="round"
         />
-        {hasData && score > 0 && (
+        {hasData && numericScore > 0 && (
           <path
             d={arcPath}
             fill="none"
@@ -155,7 +151,7 @@ function IncidentHealthGauge({
           textAnchor="middle"
           className="fill-[#eef7f6] font-mono text-[32px] font-semibold"
         >
-          {hasData ? score : '—'}
+          {hasData ? numericScore : '—'}
           {hasData && (
             <tspan className="fill-[#67827f] text-[13px] font-normal">/100</tspan>
           )}
@@ -198,47 +194,81 @@ function IncidentHealthGauge({
 export function OverviewPage() {
   const navigate = useNavigate();
   const apiToken = useVaultStore((s) => s.apiToken);
-  const globalSearch = useVaultStore((s) => s.globalSearch);
   const refreshTick = useVaultStore((s) => s.refreshTick);
 
   const [severityFilter, setSeverityFilter] = useState<Severity | 'all'>('all');
   const [sourceFilter, setSourceFilter] = useState<SourceType | 'all'>('all');
+  const [outcomeFilter, setOutcomeFilter] = useState<'all' | 'success' | 'failure' | 'unknown'>('all');
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [ipFilter, setIpFilter] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
   const [selectedEvent, setSelectedEvent] = useState<SecurityEvent | null>(null);
 
   const [stats, setStats] = useState<BackendDashboardStats | null>(null);
   const [events, setEvents] = useState<SecurityEvent[]>([]);
+  const [eventsTotal, setEventsTotal] = useState(0);
+  const [eventsTotalPages, setEventsTotalPages] = useState(1);
   const [loading, setLoading] = useState(false);
+  const [eventsLoading, setEventsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadOverview = useCallback(async () => {
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [severityFilter, sourceFilter, outcomeFilter, ipFilter, debouncedSearch]);
+
+  const loadStats = useCallback(async () => {
     if (!apiToken) return;
     setLoading(true);
     setError(null);
     try {
-      const [statsRes, evPage] = await Promise.all([
-        fetchDashboardStats(apiToken),
-        listBackendEvents(apiToken, {
-          page: 1,
-          page_size: 50,
-          severity: severityFilter,
-          source_type: sourceFilter,
-          src_ip: ipFilter ?? undefined,
-          search: globalSearch || undefined,
-        }),
-      ]);
+      const statsRes = await fetchDashboardStats(apiToken);
       setStats(statsRes);
-      setEvents(evPage.items.map(mapBackendEvent));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load overview metrics.');
     } finally {
       setLoading(false);
     }
-  }, [apiToken, severityFilter, sourceFilter, ipFilter, globalSearch]);
+  }, [apiToken]);
+
+  const loadEvents = useCallback(async () => {
+    if (!apiToken) return;
+    setEventsLoading(true);
+    setError(null);
+    try {
+      const evPage = await listBackendEvents(apiToken, {
+        page,
+        page_size: 12,
+        severity: severityFilter,
+        source_type: sourceFilter,
+        outcome: outcomeFilter,
+        src_ip: ipFilter ?? undefined,
+        search: debouncedSearch || undefined,
+      });
+      setEvents(evPage.items.map(mapBackendEvent));
+      setEventsTotal(evPage.total);
+      setEventsTotalPages(evPage.total_pages);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load recent events.');
+    } finally {
+      setEventsLoading(false);
+    }
+  }, [apiToken, page, severityFilter, sourceFilter, outcomeFilter, ipFilter, debouncedSearch]);
 
   useEffect(() => {
-    void loadOverview();
-  }, [loadOverview, refreshTick]);
+    void loadStats();
+  }, [loadStats, refreshTick]);
+
+  useEffect(() => {
+    void loadEvents();
+  }, [loadEvents, refreshTick]);
 
   const severityDistribution = useMemo(() => {
     const counts = new Map((stats?.severity_distribution ?? []).map((b) => [b.severity, b.count]));
@@ -262,16 +292,28 @@ export function OverviewPage() {
 
   const sourceTypeSeries = useMemo(() => {
     const dist = stats?.source_type_distribution ?? {};
-    return Object.entries(dist).map(([label, count]) => ({
-      label: label.toUpperCase(),
+    return Object.entries(dist).map(([key, count]) => ({
+      key: key as SourceType,
+      label: key.toUpperCase(),
       events: count,
     }));
   }, [stats]);
 
+  const hasActiveFilters =
+    severityFilter !== 'all' ||
+    sourceFilter !== 'all' ||
+    outcomeFilter !== 'all' ||
+    Boolean(ipFilter) ||
+    Boolean(debouncedSearch);
+
   const clearFilters = () => {
     setSeverityFilter('all');
     setSourceFilter('all');
+    setOutcomeFilter('all');
+    setSearchInput('');
+    setDebouncedSearch('');
     setIpFilter(null);
+    setPage(1);
   };
 
   if (loading && !stats) {
@@ -386,6 +428,13 @@ export function OverviewPage() {
                     strokeOpacity={0.65}
                     radius={[6, 6, 0, 0]}
                     barSize={30}
+                    cursor="pointer"
+                    onClick={(_, index) => {
+                      const row = sourceTypeSeries[index];
+                      if (row && (row.key === 'auth' || row.key === 'network' || row.key === 'server')) {
+                        setSourceFilter((prev) => (prev === row.key ? 'all' : row.key));
+                      }
+                    }}
                   />
                 </BarChart>
               </ResponsiveContainer>
@@ -399,10 +448,11 @@ export function OverviewPage() {
           subtitle="Live risk index"
         >
           <IncidentHealthGauge
+            score={stats?.incident_health_score ?? null}
+            statusLabel={stats?.incident_health_label ?? 'No Data'}
             criticalAlerts={stats?.critical_alerts ?? 0}
             activeIncidents={stats?.active_incidents ?? 0}
             highRiskEntities={stats?.high_risk_entities ?? 0}
-            hasData={(stats?.total_events_analyzed ?? 0) > 0}
           />
         </Panel>
 
@@ -451,25 +501,33 @@ export function OverviewPage() {
             </ResponsiveContainer>
           </div>
           <div className="grid grid-cols-2 gap-2 border-t border-white/[0.06] pt-3">
-            {severityDistribution.map((entry) => (
-              <button
-                key={entry.key}
-                type="button"
-                onClick={() =>
-                  setSeverityFilter((prev) => (prev === entry.key ? 'all' : entry.key))
-                }
-                className="flex cursor-pointer items-center justify-between rounded-xl border border-white/[0.08] bg-[#040a0a]/80 px-2.5 py-1.5 font-mono text-[11px] transition-colors hover:border-[#2dd4bf]/30"
-              >
-                <span className="flex items-center gap-1.5 text-vg-text-secondary">
-                  <span
-                    className="h-2 w-2 rounded-full"
-                    style={{ backgroundColor: entry.color }}
-                  />
-                  {entry.name}
-                </span>
-                <span className="font-semibold text-vg-text tabular-nums">{entry.value}</span>
-              </button>
-            ))}
+            {severityDistribution.map((entry) => {
+              const active = severityFilter === entry.key;
+              return (
+                <button
+                  key={entry.key}
+                  type="button"
+                  onClick={() =>
+                    setSeverityFilter((prev) => (prev === entry.key ? 'all' : entry.key))
+                  }
+                  className={cn(
+                    'flex cursor-pointer items-center justify-between rounded-xl border px-2.5 py-1.5 font-mono text-[11px] transition-colors',
+                    active
+                      ? 'border-[#2dd4bf]/60 bg-[#0b2321]'
+                      : 'border-white/[0.08] bg-[#040a0a]/80 hover:border-[#2dd4bf]/30',
+                  )}
+                >
+                  <span className="flex items-center gap-1.5 text-vg-text-secondary">
+                    <span
+                      className="h-2 w-2 rounded-full"
+                      style={{ backgroundColor: entry.color }}
+                    />
+                    {entry.name}
+                  </span>
+                  <span className="font-semibold text-vg-text tabular-nums">{entry.value}</span>
+                </button>
+              );
+            })}
           </div>
         </Panel>
       </div>
@@ -546,108 +604,156 @@ export function OverviewPage() {
         <Panel
           className="xl:col-span-2"
           title="Recent Events"
-          subtitle={`${events.length} record(s)`}
+          subtitle={
+            eventsLoading
+              ? 'Filtering events…'
+              : `Showing ${events.length} of ${eventsTotal} record(s)`
+          }
           noPadding
           actions={
-            <div className="flex flex-wrap items-center gap-2">
-              <Select
-                value={sourceFilter}
-                onChange={(e) => setSourceFilter(e.target.value as SourceType | 'all')}
-                aria-label="Filter by source type"
-                className="h-8 text-[11px]"
-              >
-                <option value="all">All Sources</option>
-                <option value="auth">Auth</option>
-                <option value="network">Network</option>
-                <option value="server">Server</option>
-              </Select>
-              <Select
-                value={severityFilter}
-                onChange={(e) => setSeverityFilter(e.target.value as Severity | 'all')}
-                aria-label="Filter by severity"
-                className="h-8 text-[11px]"
-              >
-                <option value="all">All Severities</option>
-                <option value="critical">Critical</option>
-                <option value="high">High</option>
-                <option value="medium">Medium</option>
-                <option value="low">Low</option>
-              </Select>
-              {(severityFilter !== 'all' || sourceFilter !== 'all' || ipFilter) && (
-                <Button variant="ghost" size="xs" onClick={clearFilters}>
-                  Reset
-                </Button>
-              )}
-            </div>
+            hasActiveFilters ? (
+              <Button variant="ghost" size="xs" onClick={clearFilters}>
+                Reset
+              </Button>
+            ) : undefined
           }
         >
+          <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.06] bg-[#040a0a]/50 px-4 py-2.5">
+            <Input
+              type="search"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search IP, user, host, action…"
+              aria-label="Filter events"
+              className="h-8 min-w-[180px] flex-1 font-mono text-[11px]"
+            />
+            <Select
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value as SourceType | 'all')}
+              aria-label="Filter by source type"
+              className="h-8 text-[11px]"
+            >
+              <option value="all">All Sources</option>
+              <option value="auth">Auth</option>
+              <option value="network">Network</option>
+              <option value="server">Server</option>
+            </Select>
+            <Select
+              value={severityFilter}
+              onChange={(e) => setSeverityFilter(e.target.value as Severity | 'all')}
+              aria-label="Filter by severity"
+              className="h-8 text-[11px]"
+            >
+              <option value="all">All Severities</option>
+              <option value="critical">Critical</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </Select>
+            <Select
+              value={outcomeFilter}
+              onChange={(e) =>
+                setOutcomeFilter(e.target.value as 'all' | 'success' | 'failure' | 'unknown')
+              }
+              aria-label="Filter by outcome"
+              className="h-8 text-[11px]"
+            >
+              <option value="all">All Outcomes</option>
+              <option value="success">Success</option>
+              <option value="failure">Failure</option>
+              <option value="unknown">Unknown</option>
+            </Select>
+          </div>
           {events.length === 0 ? (
             <div className="p-5">
               <EmptyState
-                title="No matching events"
-                description="Upload security logs or clear active filters."
-                actionLabel={
-                  severityFilter !== 'all' || sourceFilter !== 'all' || ipFilter
-                    ? 'Clear Filters'
-                    : 'Upload Logs'
+                title={eventsLoading ? 'Loading matching events…' : 'No matching events'}
+                description={
+                  hasActiveFilters
+                    ? 'No records matched the active filters.'
+                    : 'Upload CSV or JSON security logs to inspect recent events.'
                 }
-                onAction={
-                  severityFilter !== 'all' || sourceFilter !== 'all' || ipFilter
-                    ? clearFilters
-                    : () => navigate('/ingestion')
-                }
+                actionLabel={hasActiveFilters ? 'Clear Filters' : 'Upload Logs'}
+                onAction={hasActiveFilters ? clearFilters : () => navigate('/ingestion')}
               />
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left">
-                <thead>
-                  <tr className="border-b border-white/[0.06] bg-[#040a0a]/70 font-mono text-[10px] uppercase tracking-[0.08em] text-vg-text-muted">
-                    <th className="px-4 py-2.5">Timestamp</th>
-                    <th className="px-3 py-2.5">Severity</th>
-                    <th className="px-3 py-2.5">Source</th>
-                    <th className="px-3 py-2.5">Action</th>
-                    <th className="px-3 py-2.5">Src → Dst</th>
-                    <th className="px-3 py-2.5">Host / Actor</th>
-                    <th className="px-4 py-2.5">Outcome</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/[0.05] text-[12px]">
-                  {events.slice(0, 12).map((evt) => (
-                    <tr
-                      key={evt.id}
-                      onClick={() => setSelectedEvent(evt)}
-                      className="cursor-pointer transition-colors hover:bg-[#2dd4bf]/[0.055]"
-                    >
-                      <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] text-vg-text-secondary tabular-nums">
-                        {formatShortDate(evt.timestamp)}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <SeverityBadge severity={evt.severity} />
-                      </td>
-                      <td className="px-3 py-2.5 font-mono text-[10px] uppercase text-vg-text-muted">
-                        {evt.sourceType}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-vg-text">
-                        {evt.action}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-vg-text-secondary tabular-nums">
-                        {evt.srcIp ?? '—'} → {evt.dstIp ?? '—'}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-vg-text-secondary">
-                        {evt.host ?? '—'}
-                        {evt.username ? (
-                          <span className="ml-1 text-vg-emerald-bright">({evt.username})</span>
-                        ) : null}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <StatusBadge status={evt.outcome} />
-                      </td>
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left">
+                  <thead>
+                    <tr className="border-b border-white/[0.06] bg-[#040a0a]/70 font-mono text-[10px] uppercase tracking-[0.08em] text-vg-text-muted">
+                      <th className="px-4 py-2.5">Timestamp</th>
+                      <th className="px-3 py-2.5">Severity</th>
+                      <th className="px-3 py-2.5">Source</th>
+                      <th className="px-3 py-2.5">Action</th>
+                      <th className="px-3 py-2.5">Src → Dst</th>
+                      <th className="px-3 py-2.5">Host / Actor</th>
+                      <th className="px-4 py-2.5">Outcome</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.05] text-[12px]">
+                    {events.map((evt) => (
+                      <tr
+                        key={evt.id}
+                        onClick={() => setSelectedEvent(evt)}
+                        className="cursor-pointer transition-colors hover:bg-[#2dd4bf]/[0.055]"
+                      >
+                        <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] text-vg-text-secondary tabular-nums">
+                          {formatShortDate(evt.timestamp)}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <SeverityBadge severity={evt.severity} />
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-[10px] uppercase text-vg-text-muted">
+                          {evt.sourceType}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-vg-text">
+                          {evt.action}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-vg-text-secondary tabular-nums">
+                          {evt.srcIp ?? '—'} → {evt.dstIp ?? '—'}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-vg-text-secondary">
+                          {evt.host ?? '—'}
+                          {evt.username ? (
+                            <span className="ml-1 text-vg-emerald-bright">({evt.username})</span>
+                          ) : null}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <StatusBadge status={evt.outcome} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {eventsTotalPages > 1 && (
+                <div className="flex items-center justify-between border-t border-white/[0.06] px-4 py-2.5 font-mono text-[11px] text-vg-text-secondary">
+                  <span>
+                    Page {page} of {eventsTotalPages}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      disabled={page <= 1 || eventsLoading}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    >
+                      Previous
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      disabled={page >= eventsTotalPages || eventsLoading}
+                      onClick={() => setPage((p) => Math.min(eventsTotalPages, p + 1))}
+                    >
+                      Next
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </Panel>
       </div>

@@ -101,6 +101,19 @@ test.describe('VAULTGUARD Comprehensive Live API E2E Suite', () => {
     await page.getByRole('button', { name: /Upload & Normalize/i }).click();
     await expect(page.getByText('attack_graph_demo.json').first()).toBeVisible();
 
+    // Overview Recent Events filtering (source, severity, IP search, reset)
+    await page.getByRole('link', { name: 'Overview' }).click();
+    await expect(page.getByText(/Showing 12 of 12 record\(s\)/i)).toBeVisible();
+    await page.getByLabel('Filter by source type').selectOption('network');
+    await expect(page.getByText(/Showing 2 of 2 record\(s\)/i)).toBeVisible();
+    await page.getByLabel('Filter by severity').selectOption('critical');
+    await expect(page.getByText(/Showing 1 of 1 record\(s\)/i)).toBeVisible();
+    await page.getByRole('button', { name: /^Reset$/i }).click();
+    await expect(page.getByText(/Showing 12 of 12 record\(s\)/i)).toBeVisible();
+    await page.getByLabel('Filter events').fill('198.51.100.77');
+    await expect(page.getByText(/Showing 6 of 6 record\(s\)/i)).toBeVisible();
+    await page.getByRole('button', { name: /^Reset$/i }).click();
+
     // Single combined button runs both Deterministic Rules & ML Anomaly Scan
     await page.getByRole('link', { name: 'Detections' }).click();
     await page.getByRole('button', { name: /Run Rules & ML Scan/i }).first().click();
@@ -111,8 +124,8 @@ test.describe('VAULTGUARD Comprehensive Live API E2E Suite', () => {
     await page.getByText(/ML-IFOREST-001/i).first().click();
     await expect(page.getByText(/Anomaly Score/i).first()).toBeVisible();
     await expect(page.getByText(/Top Contributing Behavioral Features/i)).toBeVisible();
-    // Close drawer via Escape
-    await page.keyboard.press('Escape');
+    // Close drawer
+    await page.getByRole('button', { name: 'Close panel' }).click();
 
     // Incident reconstruction, status change, persisted note
     await page.getByRole('link', { name: 'Incidents' }).click();
@@ -134,9 +147,10 @@ test.describe('VAULTGUARD Comprehensive Live API E2E Suite', () => {
     await expect(page.getByText('Infrastructure & Vault')).toBeVisible();
     await expect(page.getByText(/Append-Only Chain of Custody Ledger/i)).toBeVisible();
 
-    // AI Assistant (offline deterministic grounded fallback)
+    // AI Assistant (manual prompt entry)
     await page.getByRole('link', { name: 'AI Assistant' }).click();
-    await page.getByPlaceholder(/Ask about accounts, brute-force evidence/i).fill('What happened?');
+    await expect(page.getByText(/Suggested Prompts/i)).toHaveCount(0);
+    await page.getByPlaceholder(/Ask a question about this incident or your logs/i).fill('What happened?');
     await page.getByRole('button', { name: /^Ask$/i }).click();
     await expect(page.getByText(/VG-EVT-/i).first()).toBeVisible();
 

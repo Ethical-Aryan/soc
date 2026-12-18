@@ -10,8 +10,6 @@ import {
   FolderSearch,
   LogOut,
   Menu,
-  RefreshCw,
-  Search,
   Server,
   Settings,
   Share2,
@@ -60,10 +58,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const apiUser = useVaultStore((s) => s.apiUser);
   const apiToken = useVaultStore((s) => s.apiToken);
-  const globalSearch = useVaultStore((s) => s.globalSearch);
   const compactDensity = useVaultStore((s) => s.compactDensity);
-  const setGlobalSearch = useVaultStore((s) => s.setGlobalSearch);
-  const triggerRefresh = useVaultStore((s) => s.triggerRefresh);
   const logout = useVaultStore((s) => s.logout);
 
   const handleLogout = () => {
@@ -216,45 +211,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       )}
 
       <div className="print-flow-reset flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="no-print flex h-16 shrink-0 items-center justify-between gap-4 border-b border-white/[0.06] bg-[#040a0a]/75 px-4 backdrop-blur-xl sm:px-6">
-          <div className="flex min-w-0 max-w-md flex-1 items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setMobileOpen(true)}
-              className="cursor-pointer rounded-xl border border-white/[0.09] bg-white/[0.03] p-2 text-vg-text-secondary hover:text-vg-text lg:hidden"
-              aria-label="Open menu"
-            >
-              <Menu className="h-4 w-4" />
-            </button>
-
-            <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-vg-text-dim" />
-              <input
-                type="search"
-                value={globalSearch}
-                onChange={(e) => setGlobalSearch(e.target.value)}
-                placeholder="Search IPs, hosts, users, rules…"
-                aria-label="Global search"
-                className="h-9 w-full rounded-full border border-white/[0.09] bg-[#061111]/85 pl-9 pr-4 text-[12px] text-vg-text placeholder:text-vg-text-dim transition-colors focus:border-[#2dd4bf]/60 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2.5">
-            <span className="hidden items-center gap-1.5 rounded-full border border-[#2dd4bf]/20 bg-[#07201e]/60 px-2.5 py-1 font-mono text-[10px] text-vg-emerald-bright sm:inline-flex">
-              <span className="vg-pulse-dot h-1.5 w-1.5 rounded-full bg-vg-emerald" />
-              UTC
-            </span>
-            <button
-              type="button"
-              onClick={triggerRefresh}
-              className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-white/[0.09] bg-[#061111]/85 text-vg-text-secondary transition-colors hover:border-[#2dd4bf]/35 hover:text-vg-emerald-bright"
-              title="Refresh view"
-              aria-label="Refresh view"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-            </button>
-          </div>
+        <header className="no-print flex h-14 shrink-0 items-center border-b border-white/[0.06] bg-[#040a0a]/75 px-4 backdrop-blur-xl lg:hidden">
+          <button
+            type="button"
+            onClick={() => setMobileOpen(true)}
+            className="cursor-pointer rounded-xl border border-white/[0.09] bg-white/[0.03] p-2 text-vg-text-secondary hover:text-vg-text"
+            aria-label="Open menu"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
         </header>
 
         <main className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
